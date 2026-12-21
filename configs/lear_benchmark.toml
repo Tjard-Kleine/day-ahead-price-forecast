@@ -1,0 +1,16 @@
+# LEAR as in the open benchmark (Lago et al. 2021; src/spotforecast/models/lear.py), phase 4 step A6: the check of the
+# code, no choice. The benchmark uses the load forecast and the wind and solar forecast; here the load forecast and
+# the forecast residual load (load minus wind and solar), with the frozen data of phase 3.
+#     python -m spotforecast.backtest --model lear --config lear_benchmark --interval day
+
+model_name = "lear_benchmark"
+data = "data_v3"
+
+# history: the prices of D-1 to D-7 and the forecasts of D-1 and D-7
+features = ["Spot", "forecast load", "forecast residual load"]
+# inputs of day D: the forecasts and the calendar
+targets = ["Spot", "forecast load", "forecast residual load", "monday", "saturday", "sunday", "holiday"]
+
+forecast_history = 168
+forecast_horizon = 24
+exclude_days = []

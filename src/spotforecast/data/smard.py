@@ -8,6 +8,9 @@ Bundesnetzagentur | SMARD.de; the market data is licensed under CC BY 4.0.
 
     python -m spotforecast.data.smard                              # October 2018 to today -> data/raw/smard.parquet
     python -m spotforecast.data.smard --start 2024-11-01 --end 2024-12-31 --output <file>    # a short test
+
+data/raw/smard.parquet is the frozen snapshot of the development (until 29 October 2026); newer downloads get their
+own file name, e.g. --output data/raw/smard_2026-12-20.parquet (ROADMAP.md, section "Model v4", step A1).
 """
 import argparse
 import json
@@ -25,6 +28,8 @@ BASE_URL = "https://www.smard.de/app/chart_data"
 CACHE_DIR = PROJECT_ROOT / "data" / "raw" / "smard" / "cache"
 OUTPUT = PROJECT_ROOT / "data" / "raw" / "smard.parquet"
 WEEK_MS = 7 * 24 * 3600 * 1000
+# a cached week counts as final when it was fetched at least this long after its end
+FINAL_AFTER_MS = 7 * 24 * 3600 * 1000
 # bidding zones that border Germany/Luxembourg
 NEIGHBOURS = ["AT", "BE", "CH", "CZ", "DK1", "DK2", "FR", "NL", "NO2", "PL", "SE4"]
 
@@ -91,6 +96,10 @@ MEASURED = ["conso", "pumped storage consumption", "onshore wind", "offshore win
             "net export"] + [f"net export {country}" for country in NEIGHBOURS]
 # the prices of the neighbours come from the same auction as the German price: known for D-1, never for day D
 NEIGHBOUR_PRICES = [f"price {country}" for country in NEIGHBOURS]
+# the exception: Switzerland is not part of the European market coupling; its own auction for day D closes at 11:00
+# on D-1 and publishes from 11:10, so its prices of D are known at 12:00 (data/README.md). On a day when they come
+# late, the live forecast uses the Swiss prices of D-1 instead.
+EARLY_PRICES = ["price CH"]
 # installed capacity in MW, one value per year
 CAPACITIES = {
     "onshore wind capacity": (186, "DE"),
@@ -110,10 +119,19 @@ def fetch_json(url: str, retries: int=4) -> dict:
             time.sleep(2 ** attempt)
 
 
+def cache_is_final(cache: Path, week: int, resolution: str) -> bool:
+    """Whether a cached week can be reused: it was fetched at least FINAL_AFTER_MS after the end of the week. A week
+    fetched earlier may miss its newest hours (they were not published yet) or hold values that were revised since,
+    e.g. the last week of a download that is continued weeks later."""
+    if resolution != "hour":
+        return True
+    return cache.stat().st_mtime * 1000 >= week + WEEK_MS + FINAL_AFTER_MS
+
+
 def fetch_week(filter_id: int, region: str, resolution: str, week: int, newest: bool, pause: float) -> list:
     cache = CACHE_DIR / f"{filter_id}_{region}_{resolution}_{week}.json"
     # the newest chunk is still being filled, so it is always fetched again
-    if cache.exists() and not newest:
+    if cache.exists() and not newest and cache_is_final(cache, week, resolution):
         return json.loads(cache.read_text())["series"]
     chunk = fetch_json(f"{BASE_URL}/{filter_id}/{region}/{filter_id}_{region}_{resolution}_{week}.json")
     cache.write_text(json.dumps(chunk))

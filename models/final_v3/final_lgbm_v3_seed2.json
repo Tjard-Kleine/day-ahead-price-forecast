@@ -1,0 +1,33 @@
+{
+  "config": {
+    "model_name": "lgbm_v3",
+    "data": "data_v3",
+    "features": [
+      "Spot",
+      "forecast residual load",
+      "AT forecast load",
+      "AT forecast onshore wind",
+      "AT forecast solar",
+      "gas price_lag12",
+      "CO2 price_lag12"
+    ],
+    "targets": [
+      "Spot",
+      "forecast residual load",
+      "AT forecast load",
+      "AT forecast onshore wind",
+      "AT forecast solar"
+    ],
+    "forecast_history": 192,
+    "forecast_horizon": 24,
+    "exclude_days": [],
+    "seeds": [
+      1,
+      2,
+      3
+    ]
+  },
+  "seed": 2,
+  "trained_until": "2026-10-30 00:00:00",
+  "last_day": "2026-10-28"
+}

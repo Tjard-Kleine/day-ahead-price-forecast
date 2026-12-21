@@ -1,0 +1,40 @@
+{
+  "config": {
+    "model_name": "energy_lstm_v3",
+    "data": "data_v3",
+    "features": [
+      "Spot",
+      "forecast residual load",
+      "gas price_lag12",
+      "CO2 price_lag12"
+    ],
+    "targets": [
+      "Spot",
+      "forecast residual load"
+    ],
+    "forecast_history": 192,
+    "forecast_horizon": 24,
+    "exclude_days": [],
+    "batch_size": 64,
+    "lr": 0.001,
+    "weight_decay": 0.0001,
+    "epochs": 19,
+    "early_stopping_patience": 0,
+    "loss": "huber",
+    "huber_delta": 1.0,
+    "seed": 1,
+    "net_params": {
+      "hidden_dim": 256,
+      "dropout_p": 0.5,
+      "num_layers": 3,
+      "bidirectional": false,
+      "zero_init_output": true
+    }
+  },
+  "feature_dims": [
+    7,
+    1
+  ],
+  "trained_until": "2026-10-30 00:00:00",
+  "last_day": "2026-10-28"
+}

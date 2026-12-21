@@ -9,13 +9,43 @@ DERIVED_FEATURES = {"Spot_roll_168": ["Spot"], "solar_util": ["solar", "solar ca
 TIME_FEATURES = ["hour_sin", "hour_cos"]
 
 # computed from the date and already in [0, 1], so they are not scaled; holiday is the share of the population that
-# has a public holiday on that day
-CALENDAR_FEATURES = ["saturday", "sunday", "holiday"]
+# has a public holiday on that day; monday for LEAR (phase 4), whose prices of D-1 are those of a Sunday
+CALENDAR_FEATURES = ["saturday", "sunday", "holiday", "monday"]
+# marginal costs of the plants that set the price most often (phase 4, ROADMAP.md section "Model v4", A4): a gas
+# plant with an efficiency of 50 % and 0.202 t CO2 per MWh of gas, a lignite plant with about 1.1 t CO2 per MWh of
+# electricity and a fuel cost of about 5 EUR/MWh (lignite has no market price); in EUR per MWh of electricity
+GAS_EFFICIENCY, GAS_EMISSIONS = 0.5, 0.202
+LIGNITE_EMISSIONS, LIGNITE_FUEL_COST = 1.1, 5.0
+# days of known errors of the load forecast that correct it; every error used is at least 48 hours old, so it is
+# known at 12:00 on D-1 for every hour of day D (the load is measured only until about 12:00 on D-1)
+LOAD_ERROR_DAYS = 7
+
+
+def corrected_forecast_load(df: pd.DataFrame) -> pd.Series:
+    """The load forecast of the grid operators plus the mean of its errors at the same hour on the days D-2 to D-8."""
+    error = df["conso"] - df["forecast load"]
+    known = pd.concat([error.shift(24 * (k + 2)) for k in range(LOAD_ERROR_DAYS)], axis=1).mean(axis=1)
+    return df["forecast load"] + known.fillna(0.0)
+
+
 # computed from other columns of the hourly data: name -> (columns it needs, function of the data)
 COMPUTED_FEATURES = {
     # the demand that wind and solar leave to the other power plants, in the merit order it sets the price
     "residual load": (["conso", "onshore wind", "offshore wind", "solar"],
                       lambda df: df["conso"] - df["onshore wind"] - df["offshore wind"] - df["solar"]),
+    # fuel prices are known only shifted, so a model uses these as "<name>_lag12" like the prices themselves
+    "gas marginal cost": (["gas price", "CO2 price"],
+                          lambda df: (df["gas price"] + df["CO2 price"] * GAS_EMISSIONS) / GAS_EFFICIENCY),
+    "lignite marginal cost": (["CO2 price"], lambda df: df["CO2 price"] * LIGNITE_EMISSIONS + LIGNITE_FUEL_COST),
+    # the change of the forecast residual load from the hour before: steep ramps need flexible, expensive plants
+    "forecast residual load ramp": (["forecast residual load"],
+                                    lambda df: df["forecast residual load"].diff().fillna(0.0)),
+    "corrected forecast load": (["conso", "forecast load"], corrected_forecast_load),
+    # the dispatchable capacity left after the outages known at 12:00 on D-1 and the forecast residual load
+    # (data/raw/entsoe_*.parquet); small or negative in scarce hours
+    "margin": (["DE installed dispatchable", "DE unavailable dispatchable", "forecast residual load"],
+               lambda df: df["DE installed dispatchable"] - df["DE unavailable dispatchable"]
+                          - df["forecast residual load"]),
 }
 # "<column>_lag<h>" is the column shifted by h hours, for values that are not known up to the end of the history,
 # e.g. "natural gas_lag12": at 12:00 on D-1 the generation is only measured until about 12:00
@@ -52,7 +82,8 @@ def get_calendar_features(datetime_series: pd.Series) -> pd.DataFrame:
         return sum(pop for state, pop in STATE_POPULATION.items() if day in state_holidays[state]) / total_population
 
     shares = {day: holiday_share(day) for day in days.unique()}
-    return pd.DataFrame({"saturday": (ds.dt.dayofweek == 5).astype(float),
+    return pd.DataFrame({"monday": (ds.dt.dayofweek == 0).astype(float),
+                         "saturday": (ds.dt.dayofweek == 5).astype(float),
                          "sunday": (ds.dt.dayofweek == 6).astype(float),
                          "holiday": days.map(shares)})
 

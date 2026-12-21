@@ -1,5 +1,7 @@
 """Reference forecasts on the scaled data, from repeating known prices to Ridge and LightGBM. A model is only useful if
 it beats them."""
+from typing import Optional
+
 import lightgbm as lgb
 import numpy as np
 from sklearn.linear_model import RidgeCV
@@ -70,16 +72,19 @@ LGBM_PARAMS = {"n_estimators": 300, "learning_rate": 0.05, "num_leaves": 31, "mi
                "objective": "regression"}
 
 
-def fit_lgbm(X: np.ndarray, Y: np.ndarray, seed: int=1, relative: bool=False, **params) -> lgb.LGBMRegressor:
+def fit_lgbm(X: np.ndarray, Y: np.ndarray, seed: int=1, relative: bool=False,
+             sample_weight: Optional[np.ndarray]=None, **params) -> lgb.LGBMRegressor:
     """Gradient boosted trees on the stacked windows of the training split, one model for all hours (lgbm_table). The
     params override LGBM_PARAMS, e.g. the [params] of configs/lgbm_v2.toml. With relative, the trees forecast the change
     against day D-1 (predict_lgbm adds it back): a tree only outputs means of training targets, so it cannot reach a
-    price level that it has not seen, but it can reach a change that it has seen."""
+    price level that it has not seen, but it can reach a change that it has seen. sample_weight holds one weight per
+    day, given to each of its hours."""
     model = lgb.LGBMRegressor(**{**LGBM_PARAMS, **params}, random_state=seed, verbose=-1)
     table, target = lgbm_table(X, Y)
     if relative:
         target = target - day_before(X, Y.shape[1]).reshape(-1)
-    return model.fit(table, target)
+    weights = None if sample_weight is None else np.repeat(sample_weight, Y.shape[1])
+    return model.fit(table, target, sample_weight=weights)
 
 
 def predict_lgbm(model: lgb.LGBMRegressor, X: np.ndarray, Y: np.ndarray, relative: bool=False) -> np.ndarray:

@@ -34,7 +34,7 @@ also be an input of the forecast day.
 | `forecast load`, `forecast residual load` | day-ahead forecasts of the transmission system operators | 411, 4362, DE | history and day D |
 | `forecast onshore wind`, `forecast offshore wind`, `forecast solar` | day-ahead forecasts | 123, 3791, 125, DE | history and day D |
 | `AT forecast load`, `AT forecast onshore wind`, `AT forecast solar` | day-ahead forecasts for Austria | 411, 123, 125, AT | history and day D |
-| `price AT`, `price BE`, `price CH`, `price CZ`, `price DK1`, `price DK2`, `price FR`, `price NL`, `price NO2`, `price PL`, `price SE4` | day-ahead prices of the neighbouring bidding zones | 4170, 4996, 259, 261, 252, 253, 254, 256, 4997, 257, 258, DE-LU | history (same auction as `Spot`, so **never day D**) |
+| `price AT`, `price BE`, `price CH`, `price CZ`, `price DK1`, `price DK2`, `price FR`, `price NL`, `price NO2`, `price PL`, `price SE4` | day-ahead prices of the neighbouring bidding zones | 4170, 4996, 259, 261, 252, 253, 254, 256, 4997, 257, 258, DE-LU | history (same auction as `Spot`, so **never day D**); `price CH` also day D (see the note) |
 | `net export` | commercial net export of Germany/Luxembourg (negative: import) | 4629, DE-LU | shift 12 h |
 | `net export AT` ... `net export SE4` | commercial net export per border: export + import | export and import series per border, DE-LU | shift 12 h |
 | `onshore wind capacity`, `offshore wind capacity`, `solar capacity` | installed capacity, one value per year | 186, 4076, 188, DE | history and day D |
@@ -57,6 +57,13 @@ definition, identical to its own series), the calendar (`saturday`, `sunday`, `h
   coupling. SMARD has normal prices on that day (mean 103 EUR/MWh, almost the same as Austria); the course data of
   phase 1 has the decoupled prices up to 2326 EUR/MWh. Most likely there were two prices, that of the decoupled EPEX
   SPOT auction and that of the market coupling; SMARD has the latter. No `exclude_days` is needed for the SMARD data.
+- **Swiss price of day D:** Switzerland is not part of the European market coupling. Its own day-ahead auction at
+  EPEX SPOT closes at 11:00 on D-1 and publishes from 11:10, the same since at least 2011 (EPEX trading brochures
+  2021 and 2024, EEX transparency glossary, a Nord Pool notice of 2011); since delivery day 4 November 2025 it has
+  quarter hours, SMARD's hourly price is their mean. So `price CH` of day D is known at the forecast time and may be an
+  input of day D (`EARLY_PRICES` in `src/spotforecast/data/smard.py`; the leakage tests allow it and no other
+  neighbour price). On rare days the results come late (26 June 2024: 14:22, after a failure at EPEX SPOT); the
+  backtest uses the price anyway, a live forecast takes the Swiss prices of D-1 when those of D are missing at 12:00.
 - **Nuclear:** the last plants went offline on 15 April 2023; SMARD has no values after that, the column is 0.
 - **Capacities** are yearly values, carried forward until the next year.
 - **Not on SMARD:** weather, fuel prices (gas, coal, CO₂), load and generation of the neighbouring countries
@@ -79,13 +86,83 @@ downloads are kept in `raw/fuel/`.
   12 hours a model sees at 12:00 on D-1 the settlement of D-2 and the auction of D-2 or earlier.
 - **TTF instead of the German hub THE:** TTF is the European reference with a free daily history from 2018; the German
   price follows it closely. THE publishes its own daily reference price (VTP-Index) only from October 2021.
-- **Coal** is left out: there is no free daily source, and gas and CO₂ set the marginal price most of the time.
+- **Coal** is left out: there is no free daily source, and gas and CO₂ set the marginal price most of the time. The
+  coal future API2 CIF ARA on Yahoo Finance (`MTF=F`) ends on 26 December 2025 (checked on 2026-12-21).
+- **Stale prices:** the command stops when a price ends more than 7 days (gas) or 25 days (CO₂, the auctions pause
+  around the turn of the year) before the last hour, instead of carrying the last value forward.
 - **Yahoo is not always complete:** on 2 November 2026 it returned only the last day of the TTF history. Every
   download is therefore kept in `raw/fuel/` and combined with the earlier ones, and the command stops instead of writing
   missing hours. On a machine without earlier downloads (e.g. Colab) copy a complete `raw/fuel.parquet` instead; the
   same file everywhere also keeps all models on the same data.
 - The quarterly means show the driver of the price rise of 2026: the gas price doubled from 30 to 46 EUR/MWh
   (2025) to 63 (third quarter of 2026) and 85 (October 2026).
+
+## ENTSO-E data (phase 4): `raw/entsoe_<date>.parquet`
+
+`python -m spotforecast.data.entsoe --smard raw/smard_<date>.parquet --output raw/entsoe_<date>.parquet` downloads data
+of the [ENTSO-E Transparency Platform](https://transparency.entsoe.eu) and writes it hourly, row by row like the SMARD
+file it is given; `--parts forecasts capacities` or `--parts outages` limits it to a part (the outages of the download
+of 2026-12-21 are in their own file `raw/entsoe-outages_<date>.parquet`). The file and the download cache `raw/entsoe/cache/` are **not part of the repository**: the platform
+needs a personal account and its terms of reuse are not clear enough to redistribute the data.
+
+- **Access:** the forecasts and capacities come from the RESTful API with the security token of the account in the
+  environment variable `ENTSOE_API_KEY`; the outages come from the File Library, which needs the user name and password
+  of the account in `ENTSOE_USERNAME` and `ENTSOE_PASSWORD`. None of them is ever printed or saved.
+- **Cache:** every request is cached; a chunk counts as final when it was fetched at least 7 days after its end, so a
+  later run fetches only what is new or was still open.
+
+| Columns | Meaning | Document | Known at 12:00 on D-1 |
+|---|---|---|---|
+| `<zone> forecast load`, `<zone> forecast wind`, `<zone> forecast solar` for FR, NL, BE, AT, CH, CZ, PL, DK1 | day-ahead forecasts of the neighbouring zones, MW (wind: onshore plus offshore) | A65, A69 (process A01) | history and day D (see the note) |
+| `<zone> installed <fuel>`, `<zone> installed dispatchable` for DE and FR | installed capacity per fuel group at the start of the year, MW; dispatchable: all but wind, solar and storage | A68 (process A33) | history and day D |
+| `<zone> unavailable <fuel>`, `<zone> unavailable dispatchable` for DE and FR | unavailable capacity of generation and production units, planned and forced, MW, as it was known at 12:00 on D-1 | File Library, `UnavailabilityOfProductionAndGenerationUnits_15.1.A_B_C_D_r3.1` and `ProductionAndGenerationUnits_r3.1` | day D, by construction |
+
+The fuel groups: nuclear, lignite, hard coal, gas (also coal-derived gas), oil, biomass, hydro, pumped storage, storage,
+other, wind, solar.
+
+- **Outages as they were known:** a message about the outage of a unit is revised again and again (in November 2024
+  about 2000 German messages, three quarters of them with several versions). For every delivery day D the version in
+  force is the last one published until 12:00 on D-1; a cancelled or withdrawn version means no outage. The
+  unavailable capacity of a unit in an hour is, for one message,
+
+  $$u_h = \sum_{\text{periods } p} \left(P^{\text{installed}} - P^{\text{available}}_p\right) \cdot \frac{|p \cap h|}{1\,\text{h}},$$
+
+  summed per fuel group over the units. The API returns only the latest version of a message, so the history is reconstructed from
+  the monthly files of the File Library: the file of a month holds the time slices in that month of every version of
+  every message, each version with its publication time (`VersionPublicationTimestamp`, not the export time
+  `UpdateTime`). The files carry no installed capacity; it comes from the master data of the units, the value valid at
+  the start of the slice. German units are listed under the bidding zone or under one of the four control areas, never
+  under both, so all five areas are read. A plant is reported either as a production unit or by its generation units;
+  a production-unit message is left out in a month in which one of its generation units has a message of its own, so
+  that no outage counts twice.
+- **Several messages about one unit:** many messages exist twice with the same content under two message codes (in
+  2019 one for the bidding zone and one for the control area), and operators sometimes open a new message for a unit
+  instead of revising the old one. A message gives the capacity that remains available of the unit, so per unit and
+  hour the unavailable capacity is the installed minus the smallest availability of the messages in force,
+
+  $$u_h = \max_{\text{messages } m} \sum_{p \in m} \left(P^{\text{installed}} - P^{\text{available}}_p\right) \cdot \frac{|p \cap h|}{1\,\text{h}},$$
+
+  not the sum over the messages (the sum counted 32.6 GW too much on 12 June 2019). The version of a message in force
+  is the highest one published until the cutoff: the publication times of two versions are sometimes in the wrong
+  order by a second.
+- **Check:** with the cutoff after all versions, the same code reproduces the ex-post availability of the dataset of
+  Fusar Bassini (Zenodo 15204429, 384 German units, CC BY 4.0) with a correlation of 0.95 to 0.99 per fuel (2019 to
+  2024). With the cutoffs 12:00 on D-2, 12:00 on D-1 and 12:00 on D the agreement rises in this order, as it must when
+  the columns know only what was published until their cutoff.
+- **Forecasts:** like the SMARD forecasts, the API returns the last version of a day-ahead forecast; the wind and solar
+  forecasts may be published until 18:00 on D-1 (Regulation 543/2013, article 14), so the version used can be later
+  than 12:00. This is a documented limitation of the information set. The forecast files of the File Library do not
+  help: they also hold only the last day-ahead value per quarter hour, with the time of the export, not of the
+  publication (checked on November 2024).
+- **Installed capacity** is the value the operators report for a year; a fuel that a zone no longer reports in a year
+  (German nuclear from 2024) is 0 in that year. Germany reports storage only from 2025 (11 GW at once); it is left out
+  of the dispatchable capacity so that the sum has no break.
+- **Coverage** (download of 2026-12-21): the forecasts have gaps of at most two days (FR, NL, CH, PL, DK1), which the
+  preprocessing interpolates. A column with more than half of the hours missing is not written: the Czech wind
+  forecast starts only in December 2026. The Polish solar forecast starts on 10 April 2020 and is not offered in
+  `configs/data_v4.toml`. The Dutch load forecast is the load net of the solar generation behind the meter and falls
+  below 1 GW at noon on sunny weekends. The outage columns have no missing hour; six of them are always 0 (German
+  biomass, storage and solar, French lignite, storage and solar: no messages with an installed capacity).
 
 ## Course data (phase 1): `raw/energy_ger.parquet`
 

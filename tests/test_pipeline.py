@@ -6,6 +6,7 @@ The tests at the end need the dataset in data/raw/ and are skipped without it.
 """
 import contextlib
 import io
+import os
 
 import numpy as np
 import pandas as pd
@@ -15,7 +16,7 @@ from spotforecast.config import PROJECT_ROOT, load_config
 from spotforecast.data.dataset import EnergyDataset, fit_trimmed_scaler, load_datasets
 from spotforecast.data.features import add_columns_, get_calendar_features, source_columns, with_derived_features
 from spotforecast.data.fuel import FUEL_PRICES, check_coverage, hourly
-from spotforecast.data.smard import MEASURED, NEIGHBOUR_PRICES
+from spotforecast.data.smard import EARLY_PRICES, MEASURED, NEIGHBOUR_PRICES, cache_is_final
 from spotforecast.evaluate import diebold_mariano
 
 
@@ -66,14 +67,21 @@ def test_derived_features_need_their_sources():
     assert with_derived_features(["Spot", "forecast solar"]) == ["Spot", "forecast solar", "Spot_roll_168"]
 
 
-MEASURED_OR_FUEL = set(MEASURED) | set(FUEL_PRICES) | {"residual load"}  # residual load: computed from measured values
+# residual load: computed from measured values; the marginal costs: from fuel prices
+MEASURED_OR_FUEL = set(MEASURED) | set(FUEL_PRICES) | {"residual load", "gas marginal cost", "lignite marginal cost"}
+# prices of day D from the auction of the German price; the Swiss auction ends an hour before the forecast
+AUCTION_OF_DAY_D = set(NEIGHBOUR_PRICES) - set(EARLY_PRICES)
 
 
-@pytest.mark.parametrize("name", ["lstm_v2", "lgbm_v2", "lstm_v3", "lgbm_v3"])
+def test_only_the_swiss_price_of_day_d_is_known_at_noon():
+    assert AUCTION_OF_DAY_D == set(NEIGHBOUR_PRICES) - {"price CH"}
+
+
+@pytest.mark.parametrize("name", ["lstm_v2", "lgbm_v2", "lstm_v3", "lgbm_v3", "lear_benchmark"])
 def test_v2_uses_only_what_is_known_at_noon_before_the_day(name):
     config = load_config(name)
     assert not MEASURED_OR_FUEL & set(config["features"]), "measured values must be shifted, e.g. <column>_lag12"
-    assert not (MEASURED_OR_FUEL | set(NEIGHBOUR_PRICES)) & set(config["targets"][1:]), \
+    assert not (MEASURED_OR_FUEL | AUCTION_OF_DAY_D) & set(config["targets"][1:]), \
         "no inputs of day D from the auction"
 
 
@@ -81,7 +89,7 @@ def test_v2_uses_only_what_is_known_at_noon_before_the_day(name):
 def test_v2_feature_groups_use_only_what_is_known_at_noon_before_the_day(name):
     for group in load_config(name)["groups"].values():
         assert not MEASURED_OR_FUEL & set(group["features"])
-        assert not (MEASURED_OR_FUEL | set(NEIGHBOUR_PRICES)) & set(group["future"])
+        assert not (MEASURED_OR_FUEL | AUCTION_OF_DAY_D) & set(group["future"])
 
 
 def test_fuel_prices_are_known_from_the_next_day():
@@ -98,11 +106,68 @@ def test_fuel_prices_must_start_before_the_data():
         check_coverage(pd.Series([10.0], index=pd.to_datetime(["2025-03-04"]), name="gas price"), hours)
 
 
+def test_a_fuel_price_that_stopped_long_before_the_end_is_not_carried_forward():
+    hours = pd.Series(pd.date_range("2025-03-04", "2025-03-20", freq="h", tz="Europe/Berlin"))
+    days = pd.to_datetime(["2025-03-03", "2025-03-10"])
+    check_coverage(pd.Series([10.0, 11.0], index=days, name="CO2 price"), hours)  # auction break: allowed
+    with pytest.raises(RuntimeError):
+        check_coverage(pd.Series([10.0, 11.0], index=days, name="gas price"), hours)
+
+
+def test_a_cached_smard_week_is_fetched_again_until_it_is_final(tmp_path):
+    week = int(pd.Timestamp("2026-10-26", tz="Europe/Berlin").timestamp() * 1000)
+    cache = tmp_path / "week.json"
+    cache.write_text("{}")
+    fetched = lambda day: os.utime(cache, (pd.Timestamp(day, tz="Europe/Berlin").timestamp(),) * 2)
+    fetched("2026-10-29")  # during the week: its last days were not published yet
+    assert not cache_is_final(cache, week, "hour")
+    fetched("2026-11-20")  # two weeks after its end
+    assert cache_is_final(cache, week, "hour")
+    fetched("2026-10-29")
+    assert cache_is_final(cache, week, "year")  # coarser chunks only refresh the newest one
+
+
 def test_a_config_extends_its_base():
     config = load_config("data_v3")
     assert config["path"][1] == "data/raw/fuel.parquet"
     assert config["preprocessing"]["resolution_map"]["Spot"] == "hour"  # from configs/data_smard.toml
     assert config["preprocessing"]["resolution_map"]["gas price"] == "day"
+
+
+def test_the_corrected_load_forecast_uses_only_errors_known_at_noon_before_the_day():
+    hours = pd.date_range("2024-01-01", periods=24 * 12, freq="h")
+    rng = np.random.default_rng(0)
+    data = pd.DataFrame({"Date": hours, "forecast load": 50000 + rng.normal(0, 1000, len(hours))})
+    data["conso"] = data["forecast load"] + 500.0  # the operators forecast 500 MW too low
+    add_columns_(data, ["corrected forecast load"], "Date")
+    day = (data["Date"] >= "2024-01-10") & (data["Date"] < "2024-01-11")
+    assert np.allclose(data.loc[day, "corrected forecast load"], data.loc[day, "forecast load"] + 500.0)
+    # measured load from 00:00 on D-1 on (only known until about 12:00) must not change the correction of day D
+    changed = data[["Date", "forecast load", "conso"]].copy()
+    changed.loc[changed["Date"] >= "2024-01-09", "conso"] += 10000.0
+    add_columns_(changed, ["corrected forecast load"], "Date")
+    assert np.allclose(changed.loc[day, "corrected forecast load"], data.loc[day, "corrected forecast load"])
+
+
+def test_marginal_costs_and_ramps():
+    data = pd.DataFrame({"Date": pd.date_range("2024-01-01", periods=3, freq="h"), "gas price": [30.0, 30.0, 40.0],
+                         "CO2 price": [70.0, 70.0, 80.0], "forecast residual load": [100.0, 150.0, 120.0]})
+    add_columns_(data, ["gas marginal cost_lag12", "lignite marginal cost", "forecast residual load ramp"], "Date")
+    assert np.allclose(data["gas marginal cost"], [(30 + 70 * 0.202) / 0.5] * 2 + [(40 + 80 * 0.202) / 0.5])
+    assert np.allclose(data["lignite marginal cost"], [70 * 1.1 + 5] * 2 + [80 * 1.1 + 5])
+    assert data["forecast residual load ramp"].tolist() == [0.0, 50.0, -30.0]
+    assert source_columns(["gas marginal cost_lag12", "margin"]) == \
+           ["gas price", "CO2 price", "DE installed dispatchable", "DE unavailable dispatchable", "forecast residual load"]
+
+
+def test_the_data_of_v4_extends_v3_with_the_new_downloads():
+    config = load_config("data_v4")
+    assert config["path"] == ["data/raw/smard_2026-12-20.parquet", "data/raw/fuel_2026-12-20.parquet",
+                              "data/raw/entsoe_2026-12-20.parquet", "data/raw/entsoe-outages_2026-12-20.parquet"]
+    resolution = config["preprocessing"]["resolution_map"]
+    assert resolution["gas price"] == "day" and resolution["DE unavailable gas"] == "hour"
+    assert resolution["FR installed nuclear"] == "year" and "PL forecast solar" not in resolution
+    assert set(resolution) == set(config["preprocessing"]["aggregation_methods_map"])
 
 
 def test_source_columns_of_derived_features():

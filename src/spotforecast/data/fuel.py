@@ -11,6 +11,7 @@ earlier day, forward-filled over weekends and holidays. A model uses them shifte
 the measured values: at 12:00 on D-1 it then sees the gas settlement of D-2 and the last auction before D-1.
 
     python -m spotforecast.data.fuel    # -> data/raw/fuel.parquet, hourly like data/raw/smard.parquet
+    python -m spotforecast.data.fuel --smard data/raw/smard_2026-12-20.parquet --output data/raw/fuel_2026-12-20.parquet
 """
 import argparse
 import io
@@ -24,12 +25,15 @@ from spotforecast.config import PROJECT_ROOT
 
 # the columns; each hour holds the price of an earlier day, so they are known only shifted, like measured values
 FUEL_PRICES = ["gas price", "CO2 price"]
+# the longest time a price may be carried forward at the end of the data: TTF trades every working day, the EUA
+# auctions pause for about three weeks around the turn of the year
+MAX_AGE_DAYS = {"gas price": 7, "CO2 price": 25}
 RAW_DIR = PROJECT_ROOT / "data" / "raw" / "fuel"
 OUTPUT = PROJECT_ROOT / "data" / "raw" / "fuel.parquet"
 SMARD = PROJECT_ROOT / "data" / "raw" / "smard.parquet"
 HEADERS = {"User-Agent": "Mozilla/5.0"}
 
-TTF_URL = "https://query1.finance.yahoo.com/v8/finance/chart/TTF=F?period1={start}&period2={end}&interval=1d"
+YAHOO_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{ticker}?period1={start}&period2={end}&interval=1d"
 EUA_HISTORY_URL = ("https://www.eex.com/fileadmin/EEX/Downloads/Markets/Environmentals/"
                    "EUA_Emission_Spot_Primary_Market_Auction_Report/Archive_Reports/"
                    "emission-spot-primary-market-auction-report-2012-2025-data.zip")
@@ -43,7 +47,7 @@ def fetch(url: str) -> bytes:
         return response.read()
 
 
-def parse_ttf(raw: bytes) -> pd.Series:
+def parse_yahoo(raw: bytes) -> pd.Series:
     """The daily settlements of a Yahoo Finance chart response by trading day."""
     result = json.loads(raw)["chart"]["result"][0]
     # the timestamps are the starts of the trading days in the time zone of the exchange
@@ -53,27 +57,39 @@ def parse_ttf(raw: bytes) -> pd.Series:
     return prices.dropna().groupby(level=0).last()
 
 
-def download_ttf(start: str="2018-01-01") -> pd.Series:
-    """The daily settlement of the TTF front-month future by trading day, in EUR/MWh. Every download is kept in
-    data/raw/fuel/ and combined with the earlier ones, the newest value of a day wins: Yahoo sometimes returns only
-    the last days of the continuous future (e.g. on 2 November 2026, after the change of the front month), which would
-    otherwise lose the history."""
-    url = TTF_URL.format(start=int(pd.Timestamp(start, tz="UTC").timestamp()),
-                         end=int(pd.Timestamp.now(tz="UTC").timestamp()))
+def download_yahoo(ticker: str, prefix: str, name: str, start: str="2018-01-01") -> pd.Series:
+    """The daily settlements of a Yahoo Finance ticker by trading day. Every download is kept in data/raw/fuel/ and
+    combined with the earlier ones, the newest value of a day wins: Yahoo sometimes returns only the last days of a
+    continuous future (e.g. TTF on 2 November 2026, after the change of the front month), which would otherwise lose
+    the history."""
+    url = YAHOO_URL.format(ticker=ticker, start=int(pd.Timestamp(start, tz="UTC").timestamp()),
+                           end=int(pd.Timestamp.now(tz="UTC").timestamp()))
     raw = fetch(url)
-    saved = [parse_ttf(path.read_bytes()) for path in sorted(RAW_DIR.glob("ttf*.json"))]
-    (RAW_DIR / f"ttf_{pd.Timestamp.now():%Y%m%d}.json").write_bytes(raw)
-    prices = pd.concat(saved + [parse_ttf(raw)])
-    return prices.groupby(level=0).last().rename("gas price")
+    saved = [parse_yahoo(path.read_bytes()) for path in sorted(RAW_DIR.glob(f"{prefix}*.json"))]
+    (RAW_DIR / f"{prefix}_{pd.Timestamp.now():%Y%m%d}.json").write_bytes(raw)
+    prices = pd.concat(saved + [parse_yahoo(raw)])
+    return prices.groupby(level=0).last().rename(name)
+
+
+def download_ttf() -> pd.Series:
+    """The daily settlement of the TTF front-month future by trading day, in EUR/MWh."""
+    return download_yahoo("TTF=F", "ttf", "gas price")
 
 
 def check_coverage(daily: pd.Series, hours: pd.Series) -> None:
-    """Stops before a column with missing hours is written: the prices must start before the first hour."""
+    """Stops before a column with missing or stale hours is written: the prices must start before the first hour and
+    must not end long before the last one (a ticker that stopped would otherwise be carried forward for months, as the
+    coal future MTF=F on Yahoo Finance after 26 December 2025)."""
     first_day = hours.min().tz_localize(None).normalize()
     if daily.empty or daily.index.min() >= first_day:
         start = "is empty" if daily.empty else f"starts only on {daily.index.min():%Y-%m-%d}"
         raise RuntimeError(f"The download of the {daily.name} {start}, the data starts on {first_day:%Y-%m-%d}. "
                            f"Try again later, or copy a complete data/raw/fuel.parquet, e.g. from another machine.")
+    last_day = hours.max().tz_localize(None).normalize()
+    max_age = MAX_AGE_DAYS.get(daily.name, 7)
+    if (last_day - daily.index.max()).days > max_age:
+        raise RuntimeError(f"The {daily.name} ends on {daily.index.max():%Y-%m-%d}, more than {max_age} days before the "
+                           f"last hour of the data ({last_day:%Y-%m-%d}); nothing written.")
 
 
 def read_eua_report(content: bytes) -> pd.DataFrame:
@@ -118,10 +134,12 @@ def main():
     parser = argparse.ArgumentParser(description="Downloads the daily gas and CO2 prices and writes them hourly next "
                                                  "to the SMARD data.")
     parser.add_argument("--output", default=str(OUTPUT))
+    parser.add_argument("--smard", default=str(SMARD), help="the SMARD file whose hours are filled, e.g. a newer "
+                                                            "download than the frozen data/raw/smard.parquet")
     args = parser.parse_args()
 
     RAW_DIR.mkdir(parents=True, exist_ok=True)
-    hours = pd.read_parquet(SMARD, columns=["Date"])["Date"]
+    hours = pd.read_parquet(args.smard, columns=["Date"])["Date"]
     print("Downloading the TTF gas price from Yahoo Finance...")
     gas = download_ttf()
     print(f"  {len(gas)} trading days, {gas.index.min():%Y-%m-%d} to {gas.index.max():%Y-%m-%d}")

@@ -1,8 +1,17 @@
 # Roadmap
 
-Working plan from the first trained LSTM to a tested day-ahead price forecast. Status: 2026-10-29.
+Working plan from the first trained LSTM to a tested day-ahead price forecast. Status: 2026-12-21 (evening).
 
 ## Where things stand
+
+| Phase | Model | Data and inputs | Test |
+|---|---|---|---|
+| 1 | v1: LSTM + Ridge | course data, measured values of day D as perfect forecasts | Q1 2025: MAE 13.9 (`reports/test_results.md`) |
+| 2 | v2: LightGBM | SMARD, real day-ahead forecasts, prices of the neighbours | April 2025 to October 2026: MAE 16.9, broke down with the price rise of 2026 |
+| 3 | v3: LightGBM + LSTM, refitted monthly | as v2 plus gas and CO₂ prices | same period: MAE 13.5 (`reports/test_results_v3.md`); results, comparison with v2 and explanation in notebooks 05 to 07 |
+| 4 | v4: NBEATSx, LEAR and LightGBM, combined with weights per quantile | as v3 plus ENTSO-E data, the Swiss price of day D, marginal costs, a corrected load forecast | planned; the whole plan is the last section, "Model v4", below the line; live test on the days from 29 October 2026 |
+
+The rest of this section is the state of phase 1.
 
 Day-ahead task: at 12:00 on D-1 the 24 prices of D are forecast, with the measured values of day D (weather, wind, solar, residual load) as perfect forecasts.
 
@@ -434,6 +443,41 @@ Lessons of phase 2 that the new start builds on:
   - `docs/method.md`: the task and the information set, the data and its timing, the evaluation (splits, decision rules, walk-forward, Diebold-Mariano, the reuse of the test period), the models with their mathematics, what worked and why, the limits and possible extensions (no comparison tables of the model versions).
   - The README as a short entry with a link to the method.
 
+### Where the error of model v3 comes from, and what could lower it (2026-11-02)
+
+The user finds an MAE of 11 to 13 €/MWh too high. Analysis of the test forecasts (`reports/forecasts_v3_test.csv`, no new evaluation):
+
+- **Extremes**: the 12 % of the hours with prices below 0 or above 200 €/MWh cause 25 % of the error (MAE 28.6); the other 88 % have an MAE of 11.5. The 5 % largest hourly errors (above 38) are 25 % of the error; without them the MAE would be 10.6.
+- **Level and shape**: the daily mean of the forecast is off by 9.1 on average, the shape within the day by 11.5; getting the level of a day right is a large part.
+- Negative prices: model v3 forecasts a negative price in 65 % of the 1011 negative hours, with 143 false alarms.
+- **Benchmark**: against the seasonal naive forecast of the open EPF benchmark of Lago, Marcjasz, De Schutter and Weron (2021, Applied Energy; D-7 on Monday, Saturday and Sunday, D-1 otherwise) model v3 has an rMAE of 0.446 (LightGBM 0.486, LSTM 0.493, Ridge 0.531). The best methods of that benchmark reach 0.374 (DNN ensemble) and 0.395 (LEAR ensemble) on the German market of 2016 and 2017 (corrected values of the erratum), with similar inputs (load, wind and solar forecasts), daily recalibration and no fuel prices. On our test period that would be an MAE of about 11 to 12; below that needs information the models do not have.
+
+Ideas, not decided yet:
+
+- Methods without new data (from the EPF literature): daily instead of monthly recalibration; a variance-stabilizing transformation of the prices (asinh, Uniejewski, Weron and Ziel 2018) instead of the trimmed z-scaling, which reduces the weight of spikes and handles negative prices; averaging models of several calibration windows (the last 1, 2, 4 years and all), which adapts faster to a new level; LEAR (LASSO, one model per hour) instead of Ridge as the linear member.
+- Data for the extremes and the level: power plant outages and the load, wind and solar forecasts of the neighbouring countries (ENTSO-E), the day-ahead gas price of the German hub THE instead of the TTF front month.
+- What the models learn from (interest of the user): SHAP values of LightGBM (TreeSHAP), partial dependence of the forecast on the forecast residual load at different gas prices (the learned merit order), permutation importance on the validation year for LightGBM and the LSTM, and for the LSTM the hours of its history window that matter.
+- A new model would have to be decided on the validation year again; its test is either the seen test period (with the note of phase 3) or forecasts made live from a fixed date on.
+
+**Literature** (2026-11-02, request of the user: approaches that fit, always justified): [`docs/literature.md`](docs/literature.md), with sources. The point of the user: spikes are the most important prices to hit, so methods that lower their weight in training (e.g. the asinh transformation) must not be judged by the MAE alone. A point forecast trained on the squared or absolute error estimates the conditional mean or median and can only hit a spike when the inputs make it nearly certain; the risk of a spike is better forecast directly. Ordered plan of the page:
+
+1. Explain the models (notebook 07, below).
+2. Forecast the risk of extreme prices: a probability model for spikes and negative prices next to the point forecast (Hagfors et al. 2016, German day-ahead market), or a distributional output of the LSTM, e.g. Johnson's SU (Marcjasz et al. 2023, German market, better than LEAR and DNN with quantile regression averaging).
+3. Adapt to a moving level: average over calibration windows (Hubicka, Marcjasz and Weron 2019) and combine LightGBM and the LSTM with adaptive weights (Bernstein Online Aggregation, arXiv 2601.02856).
+4. Variance stabilizing transformation (Uniejewski 2025: up to 14.6 % lower errors for LEAR, most in volatile regimes), only with the error on the spike hours as a second criterion.
+5. Information about scarcity (ENTSO-E outages and neighbours, the day-ahead gas price of THE), and with it a data-driven merit order (Ghelasi and Ziel 2026, better than machine learning on the German market).
+6. NBEATSx instead of the LSTM (state of the art on the EPF benchmark), LEAR instead of Ridge.
+
+- [x] **Explanation notebook** `notebooks/07_explain_v3.ipynb` (run on 2026-11-03, about 7 minutes on the laptop CPU, figures `reports/figures/v3_explain_*.png`). Findings:
+  - **What moves the LightGBM forecasts** (mean absolute SHAP value): the forecast residual load of the hour 30 €/MWh, the prices of the last 7 days 16, the price of the same hour on D-1 12, CO₂ 8, gas 2. The gain of notebook 05 ranks the price of D-1 first: it is used for many small corrections, the residual load decides the large moves.
+  - **The level comes from the price history, not from the gas price**: in 2026 the forecast followed the rising price through the prices of the last days (+26 to +48 €/MWh from June to October), while the contribution of the gas price only grew from 0 to +5 although the gas price doubled; following the last days means following with a delay, the bias of 2026. The CO₂ price adds a constant +6 to +10 (above its training mean the whole time; possibly a marker of the period).
+  - **The learned merit order**: in the data, gas above 80 €/MWh instead of below 40 means about +105 €/MWh at 30 GW of residual load (partly other scarcities of 2022); physically about +140 €/MWh for 70 €/MWh more gas in a plant with 50 % efficiency. LightGBM learned a steep relation with the residual load (47 to 260 €/MWh from 10 to 65 GW) but only +9 (30 GW) to +23 (40 GW) for gas from 30 to 100 €/MWh; the LSTM a flat one (85 to 150) with almost no gas effect. Both learn the level from the price history, because the slow gas price moves together with it in the training data.
+  - **The LSTM is "the last price plus a change"**: 95 % of the attribution of its price history falls on the last hour (the residual anchor), the forecast residual load of day D is its second input; gas, CO₂ and the earlier hours of its 8-day window hardly matter. It keeps a new level but dampens extremes.
+  - **Spike hours** (194 hours above 250 €/MWh, mean 311): LightGBM forecast 248, model v3 236; LightGBM sees them through the residual load (+47) and the prices of the last days (+47, +42; spikes come in episodes). In these hours the combination with the LSTM costs accuracy.
+  - **Hard days from the inside**: the scarcity day 25 November 2025 has 55 of 127 €/MWh above the base value that the residual load does not explain; on the Sunday with −414 €/MWh nothing in the inputs shows the depth of the surplus.
+  - Consequences for the plan of `docs/literature.md`: the delay of the level argues for a relation that carries the fuel costs by construction (data-driven merit order) or for faster adaptation (calibration windows, adaptive weights); the spike hours argue for a separate spike model or weights that depend on the situation; the unexplained scarcity for outage data.
+  - Method: SHAP values of LightGBM on the honest test forecasts (refitted for every test month, seed 1, which reproduces the MAE of that seed in the test run; MAE 14.81 against 14.73 of the mean of three seeds), the monthly mean contribution per group, the learned merit order of LightGBM and the LSTM (partial dependence on the residual load at gas prices of 30, 60, 100 €/MWh) against the data, the hard days and the spike hours from the inside, and integrated gradients of the LSTM over its history window (final model). The data alone: at 30 GW of forecast residual load the median daily price is about 60 €/MWh with gas below 40, 105 with gas 40 to 80 and 165 with gas above 80 (`reports/figures/v3_explain_merit_order_data.png`).
+
 ## Colab runs of phase 3
 
 The model for live forecasts, after the test (about 10 minutes with a GPU). Commit `reports/test_results_v3.md` first and push, the export only runs when the report is there. The Colab clone still has the report of the test run as an untracked file, which stops `git pull`; the same file is in the repository, so the cell removes it first. The last line copies the models and the forecasts of the walk-forward to Drive; from there `final_v3/` goes to `models/final_v3/` (commit it), the two CSV files to `logs/walk_forward/`:
@@ -619,3 +663,227 @@ Validation MAE in €/MWh, with the inputs of day D as perfect forecasts:
 - The scaled validation MSE of the ensemble is 1.45 (RMSE 47.1). It will hardly fall below 1 unless a model foresees the December spikes.
 - Test split Q1 2025, measured once: **MAE 13.9** (expected 14 to 15), scaled MSE 0.34 (expected 0.5 to 0.6); 21 % below the validation MAE of 17.6, the calmer quarter as expected.
 - With real forecasts instead of measured values, the error would be several €/MWh higher.
+
+---
+
+## Model v4: the plan of phase 4 (agreed on 2026-12-20)
+
+Everything above the line is the finished work of phases 1 to 3. This section is the complete plan for model v4, as agreed on 2026-12-20; it replaces the plan of 2026-11-03. Sources: `docs/literature.md` (sections 5, 6 and 8); findings of phase 3: `notebooks/07_explain_v3.ipynb`.
+
+### Starting point and goal
+
+Model v3 (LightGBM and an LSTM, refitted every month, with gas and CO₂ prices) has an MAE of 13.5 €/MWh on April 2025 to October 2026 and an rMAE of 0.446 against the seasonal naive forecast; the best methods of the open benchmark reach 0.37 to 0.40. Where v3 is weak:
+
+- **the level**: the daily mean of the forecast is off by 9.1 €/MWh on average; LightGBM fell behind the rising price of 2026 (bias down to −17 €/MWh), because it took the level from the price history and learned the gas effect far too weakly;
+- **spikes**: in the hours above 250 €/MWh the price was 311 on average, the forecast 236; the 12 % of the hours below 0 or above 200 €/MWh cause 25 % of the error;
+- **negative prices**: 65 % of the negative hours were forecast negative, with 143 false alarms;
+- **scarcity and surplus** (25 November 2025; −414 €/MWh on 26 April 2026) are not in the inputs.
+
+**Goal**: an error on the level of the benchmark (about 11 to 12 €/MWh where v3 has 13.5), better forecasts in these weak spots, and the risk of extreme prices as probabilities.
+
+### Decisions of the user
+
+- **NBEATSx** becomes the new network. The reason, also for the documentation: it is the best method on the German data of the open benchmark (MAE 3.31 against 3.41 for the DNN and 3.61 for LEAR); a public source for its use by commercial providers was not found.
+- **LEAR** is evaluated like every other model.
+- **Retraining** every month, week and day is compared, also on the spike hours.
+- **The ENTSO-E data are there from the start**, so that no model is chosen without them.
+- **Losses other than the squared or absolute error** are allowed; the training code is adapted where a loss gives a better model.
+- **New data and training methods are decided before the model selection** (next subsections).
+- **The test** uses the live days from 29 October 2026.
+
+### What v4 builds on
+
+Lessons of phase 3:
+
+| Finding of phase 3 | Step of v4 |
+|---|---|
+| The level came from the price history, the gas effect was learned far too weakly (notebook 07) | marginal costs of gas and lignite plants as inputs (A4, B1); weighting of recent days (B3); LEAR re-estimates its gas coefficient every day (C2) |
+| Monthly refits helped model v3 (−0.76 €/MWh); each shorter interval gained about 0.2 for LightGBM | monthly, weekly and daily retraining (B3, C4) |
+| The daily mean of the forecast is off by 9.1 €/MWh | Swiss price of day D (A3); removing the long-term component (B2); reconciliation with the daily mean (D2) |
+| The LSTM used only its last hour; its anchor kept the level of 2026 | NBEATSx uses its 168-hour backcast; the anchor is tested as a variant (C3) |
+| Early stopping on the evaluated year flattered the LSTM by 0.9 €/MWh | early stopping only on the last weeks of each training window |
+| LightGBM is best in the spike hours, the LSTM kept the level | combination with weights per quantile level (D1) |
+| A point forecast cannot hit an uncertain spike | quantile and distributional outputs (C1, C3), event probabilities (D3) |
+| Scarcity and surplus are not in the inputs | ENTSO-E outages, margin, forecasts of the neighbours (A2); corrected load forecast (A4) |
+| Tuning found little; the best of many trials flatters | small searches, finalists confirmed with three seeds |
+
+New findings of December 2026 (details and sources in `docs/literature.md`, section 8):
+
+| Finding | Step |
+|---|---|
+| Judging forecasts only on the hours with extreme prices rewards forecasting extremes all the time ("forecaster's dilemma", Lerch et al. 2017) | rules: the spike error always with the false alarms; Brier score, CRPS |
+| The Swiss auction closes at 11:00 and publishes from 11:10, so its price of day D is known at 12:00 on D-1; prices of earlier markets improved forecasts by 22 % in Belgium and 9 % in SE3 (Mascarenhas et al. 2025) | A3, B1 |
+| The load forecast of the grid operators has systematic, autocorrelated errors; corrected, it lowered the price error in high-price hours by about 15 % (Möbius and Watermeyer) | A4, B1 |
+| Hourly available capacity of 384 German units, 2015 to 2024, real-time and ex post (Zenodo 15204429) | A2: check of our outage reconstruction |
+| Recency weights of the training days (forget factor, effective memory of 1 to 4 years; Hirsch, Berrisch and Ziel) and similarity weights (Serafin and Nitka 2025) | B3 |
+| Removing an extrapolated long-term seasonal component: RMSE −3 to −15 % for linear and LASSO models on German data (Chęć, Uniejewski and Weron 2025) | B2 |
+| Recent networks on German prices are retrained weekly to save compute (NBMLSS, QNBM) | B3, C4 |
+| Basis networks in the style of NBEATS with distributional (NBMLSS) and quantile outputs (QNBM) are as good as distributional networks and stay interpretable | C3 |
+| Ensembles of different configurations (NBEATSx paper, Lago et al. 2021) and of distributional networks (Lebedev et al. 2025) improve point forecasts | C3 |
+| Training on several markets helps networks (Lago et al. 2018: Belgium 15.7 → 12.5 % sMAPE; MetaGrid 2026) | C3, needs the data of A2 |
+| Instance normalization (RevIN) has no evidence on prices and failed on electricity data | C3: only the anchor variant |
+| CRPS learning: combination weights per quantile level and over time (Berrisch and Ziel 2023, 2024) | D1 |
+| Reconciling hourly forecasts with block and daily means: hourly −1.2 to −5.5 %, daily mean −2 to −13.4 % (Lipiecki et al. 2025, German and Spanish data) | D2 |
+| Distributional forecasts are badly calibrated for negative prices; outcome-conditional recalibration fixes this (Wessel et al. 2026, German data) | D3 |
+| Not taken: EXAA prices, futures and the aggregated bid curves (helpful, but the data cost money); data augmentation (2 to 3 % for much effort); foundation models (not better than simple models on the prices of 2024) | |
+
+### Order: data and training methods before the model selection
+
+A decision only holds under the conditions it was measured under: a model chosen before a new input or a new training method came in would have to be chosen again afterwards. Phase 4 therefore goes from what concerns all models to what concerns one model, and a later stage does not change an earlier decision.
+
+| Stage | Decides | For | Measured with |
+|---|---|---|---|
+| **A. Data and yardstick** | every input, the information set, the metrics; the model code is written, nothing is chosen | all models | tests and data checks |
+| **B. Shared training decisions** | the feature groups, the target transformation, the weighting of the training days, the retraining interval | all models | LightGBM (about 4 seconds per fit); LEAR as a second check where the literature is about linear models |
+| **C. The training of each model** | loss and output, architecture, ensemble, the interval within the compute budget of the model | LightGBM, LEAR and NBEATSx, each on its own | the model on the validation year, with A and B fixed |
+| **D. Model selection and combination** | the members, the combination weights, the reconciliation of hours and blocks, the calibration of event probabilities | the final model | the forecasts of stage C |
+| **E. Freeze and test** | nothing; v4 is evaluated once | | the live days from 29 October 2026 |
+
+What cannot be shared (a loss suits a network differently than trees) belongs to stage C of that model, but still comes before the comparison of the models in D. If a later stage gives a reason to doubt an earlier decision (e.g. NBEATSx would need an input that LightGBM rejected), the user decides whether to go back; then every step after it is repeated.
+
+**Why LightGBM is the test model of stage B**: a question costs minutes instead of GPU hours. Its answers are hypotheses for the other models: the one that depends most on the model, the retraining interval, is measured again for NBEATSx in C4; the others are taken over.
+
+### Rules
+
+- **Information set at 12:00 on D-1**: the prices of D-1, also of the neighbours, which come from the same auction as the German price and are never known for day D; **the exception is Switzerland**: its own auction closes at 11:00 and publishes from 11:10, so its price of day D may be used (verified in A3 for 2018 to 2026, confirmed by the user on 2026-12-21). The day-ahead forecasts (the load forecast is published by 10:00; the wind and solar forecasts may be versions of up to 18:00, a documented limitation); measured values shifted by 12 hours; the gas settlement of D-2 and the last CO₂ auction before D-1; **ENTSO-E outages only as they were known at 12:00 on D-1**, reconstructed from their publication times. Every new data module and model config gets a test of this.
+- **Splits as in phases 2 and 3**: training October 2018 to March 2024, validation April 2024 to March 2025; every decision is taken there, in a walk-forward with the retraining of the method; no selection and no early stopping on evaluated days. **The live days from 29 October 2026 are not evaluated before E2, not even for model v3**; the data checks of the downloads only look at coverage and missing values.
+- **Decision rules**: a model change at least 0.5 €/MWh better (with every seed for models with seeds); a feature group or a shared training decision of stage B at least 0.1 €/MWh better and in 3 of the 4 quarterly folds, the cheaper variant wins a tie. **Second criterion**: the MAE on the hours above 250 and below 0 €/MWh, always reported with the false alarms (hours forecast above 250 or below 0 that were not). A change that lowers the MAE but raises this error by more than 1 €/MWh, or that lowers it only through more false alarms, is discussed with the user.
+- **Reported for every candidate**: MAE, RMSE, rMAE against the seasonal naive forecast, the bias per month, the spike and negative-price error with the false alarms, Diebold-Mariano against the reference; for quantile forecasts the CRPS and the pinball loss of the outer quantiles; for event probabilities the Brier score and a reliability diagram.
+- **Infrastructure**: long local runs are announced and get a live log; Colab cells start with a GPU check; data that is not in the repository reaches Colab as a copy via Drive; every walk-forward saves per period and continues after an interruption; new downloads get their own file names (`data/raw/smard.parquet` and `fuel.parquet` stay the frozen data of the development); `ROADMAP.md` is kept in sync.
+
+### Stage A: data and yardstick
+
+- [x] **A1. Freeze the live test.** The live days start on 29 October 2026 and are only used in E2; before E2 the downloads are refreshed once more. Downloaded on 2026-12-20 (not in the repository, `data/raw/*` is ignored; logs `logs/download_*_2026-12-20.log`):
+  - `data/raw/smard_2026-12-20.parquet`: October 2018 to 20 December 2026, 11:00 (1241 hours more than the frozen file). Compared with `data/raw/smard.parquet`: identical until 26 October 2026; SMARD has since revised measured values of 27 to 29 October (load, onshore wind, solar, gas generation) and filled the wind, solar and residual load forecasts of 24 October that were missing. The training and validation data are unchanged. The German and Dutch prices of 19 December are still missing on SMARD.
+  - `data/raw/fuel_2026-12-20.parquet`: gas price until 18 December, last CO₂ auction on 14 December (the auctions pause around the turn of the year); identical with `data/raw/fuel.parquet` in the overlap, no missing hours. Rewritten on 2026-12-21 with the same values; `fuel.py` now also stops when a price ends long before the data (7 days for gas, 25 for the CO₂ auctions), instead of carrying it forward.
+  - Fixes for this: `smard.py` reused every cached week except the newest one, so the weeks that were incomplete at the download of 29 October would have stayed incomplete; a cached week now counts as final only when it was fetched at least 7 days after its end (test added). `fuel.py` has the option `--smard` for the file whose hours it fills.
+- [x] **A2. ENTSO-E data** (done 2026-12-21). `src/spotforecast/data/entsoe.py` with tests (`tests/test_entsoe.py`), cached in `data/raw/entsoe/cache/`, written hourly next to the SMARD hours as `data/raw/entsoe_<date>.parquet`; nothing of it in the repository:
+  - **forecasts of the neighbours** (API, token in `ENTSOE_API_KEY`): day-ahead forecasts of load, wind and solar of FR, NL, BE, AT, CH, CZ, PL and DK1 quarter hours averaged to hours, curves of variable blocks expanded. Downloaded on 2026-12-21 for October 2018 to 20 December 2026 (144 requests of one year each, 35 to 170 seconds per request; the platform often answers HTTP 599 and is asked again, logs `logs/download_entsoe_2026-12-20*.log`). Checks of coverage (train and validation): gaps of at most two days in the forecasts of FR, NL, CH, PL and DK1, which the preprocessing interpolates; the Czech wind forecast starts only in December 2026 and is not written; the Polish solar forecast starts on 10 April 2020 and is not offered in `configs/data_v4.toml`; the Dutch load forecast falls to under 1 GW at noon on sunny weekends of 2023, which is the Dutch load net of the solar generation behind the meter, not an error. Like the SMARD forecasts they are the last version of the day-ahead forecast, which may be published up to 18:00 on D-1: the documented limitation of the rules.
+  - **installed capacity** per fuel of DE and FR, one value per year (API). Fixed on the way: a request for one year also returns the next year, which was counted twice; a fuel that a zone no longer reports (German nuclear from 2024) is now 0 instead of the last value. The values follow the known changes (German nuclear 9.5 GW until 2019, 4.1 GW in 2022 and 2023, 0 from 2024; lignite 21.3 to 15.2 GW, hard coal 25.0 to 16.0 GW, gas 31.4 to 38.6 GW from 2018 to 2025). Storage (B25) is reported for Germany only from 2025, with 11 GW at once, so it is left out of the dispatchable capacity, which would otherwise jump by 10 %.
+  - **unavailability of generation units** of DE and FR **as known at 12:00 on D-1**: for every delivery day the last version of every outage message published until then; a cancelled or withdrawn version means no outage; installed minus available power, weighted by the share of the hour (tests: a revision published after the cutoff counts only for later days, a cancellation, parts of hours, the clock change, a forced outage published on day D). The API does not suit this: a query returns only the latest version of every message (in Germany about 880 messages a month, 80 % revised, half of them after the cutoff of their first day), and the earlier versions of one message take 25 to 140 seconds each (measured), weeks for eight years. The monthly files of the ENTSO-E **File Library** hold every version with its publication time; they need the user name and password of the ENTSO-E account (`ENTSOE_USERNAME`, `ENTSOE_PASSWORD`, "Where the user steps in"). For live forecasts the API is enough (at 12:00 on D-1 the latest version is the one in force).
+    - **Done 2026-12-21** (`data/raw/entsoe-outages_2026-12-20.parquet`, 26 columns, no missing hour; log `logs/download_entsoe_outages_2026-12-21.log`): the folder is `UnavailabilityOfProductionAndGenerationUnits_15.1.A_B_C_D_r3.1`, 102 monthly files from October 2018 to March 2027 (the months after the data, so that a later version that moves an outage is seen), about 1 to 2 seconds each; only the rows of DE and FR are cached (about 70 MB). Facts of the real files that the reader now follows: the file of a month holds the time slices in that month of every version, also of versions published years before; the publication time is `VersionPublicationTimestamp` (`UpdateTime` is the export time); there is no installed capacity, it comes from the master data of the units (`ProductionAndGenerationUnits_r3.1`, the value valid at the start of the slice; every row found one); German units are listed under the bidding zone or one of the four control areas, so all five are read; a production-unit message is left out in a month in which one of its generation units has its own message; the files do not quote (July 2021 has a comment that is a single quotation mark).
+    - **Two errors found and fixed** on the first full run, where German summer months reached 55 GW of unavailable dispatchable capacity: (1) many messages exist twice with the same content under two message codes (2019: for the bidding zone and the control area), and operators open new messages for a unit instead of revising the old one; on 12 June 2019, 58 of 69 units with an outage were counted above their capacity, 32.6 GW too much. A message gives the capacity that remains available of a unit, so per unit and hour the unavailable capacity is now installed minus the smallest availability of the messages in force (the maximum, not the sum). (2) The publication times of two versions are sometimes in the wrong order by a second (a cancelling version 2 before version 1); the version in force is now the highest one published until the cutoff. Both with tests.
+    - **Result** (yearly means, MW): German unavailable dispatchable capacity 13,300 to 18,100 (of about 100,000 to 118,000 installed), with the season of revisions (2019: 9,000 in winter, 27,800 in June); French nuclear 11,400 (2018) to 29,300 (2022, the year of the corrosion checks) and 16,400 to 18,300 from 2024; German nuclear 0 from 2024.
+    - **Check against the Zenodo dataset 15204429** (Fusar Bassini, hourly availability of 384 German units from ENTSO-E and EEX messages, 2015 to 2024, CC BY 4.0; downloaded only for the check, not kept): the same code with the cutoff set after all versions ("final version") matches its ex-post series with a correlation of 0.95 to 0.99 for lignite, hard coal, gas and nuclear (2019 to 2024; means 6.11 against 6.15 GW for hard coal, 3.29 against 3.21 for lignite), so the installed capacities, the duplicates and the sum are right. The cutoff works in the expected order: from 12:00 on D-2 over 12:00 on D-1 to 12:00 on D and the final version, the mean and the agreement with the ex-post series rise (lignite: correlation 0.84, 0.92, 0.97, 0.98; mean 2.55, 2.98, 3.25, 3.29 GW), so the columns know less than the final version and no later version leaks in. The dataset's "real-time" series has a correlation of only 0.5 to 0.7 with every cutoff and follows a different definition.
+  - the **margin** (installed dispatchable capacity minus unavailable minus forecast residual load) is a computed feature (`margin` in `features.py`), ready for the outage columns;
+  - `configs/data_v4.toml`: the SMARD and fuel files of 2026-12-20, `data/raw/entsoe_2026-12-20.parquet` and `data/raw/entsoe-outages_2026-12-20.parquet`, with the preprocessing of every new column (test in `tests/test_pipeline.py`);
+  - the publication times of the wind and solar forecasts stay unknown: the forecast files of the File Library (`GenerationForecastsForWindAndSolar_14.1.D_r3`) also hold only the last day-ahead value, with the time of the export (checked on November 2024); the limitation of the information set stays documented;
+  - open: a free source of the day-ahead gas price of THE (none found so far; the TTF settlement stays the gas price).
+- [x] **A3. Swiss price of day D** (checked 2026-12-21, confirmed by the user on 2026-12-21 under the condition that only what is normally known at 12:00 is used). The Swiss auction of EPEX SPOT is a local auction outside the European coupling: order book closure 11:00 on D-1, results from 11:10 (EPEX trading brochures of March 2021, February, July and December 2024; EEX Transparency glossary). The same time already in 2011 (a Nord Pool notice of a delay "to 12:14 instead of 11:10"); no change in between was found. Quarter hours: since delivery day 4 November 2025 the Swiss day-ahead market has 15-minute products, the auction stays at 11:00 (secondary source); SMARD's hourly price stays the mean. Exceptions: delays happen, e.g. on 26 June 2024, when the Swiss results came at 14:22 after a failure at EPEX; such days are rare, the backtest uses the price, live operation falls back to the Swiss price of D-1 when the one of D is missing at 12:00. The column is now a legitimate input for day D: `EARLY_PRICES = ["price CH"]` in `src/spotforecast/data/smard.py`, which the leakage tests in `tests/test_pipeline.py` take out of the forbidden inputs of day D (a test makes sure it is the only neighbour price); `data/README.md` explains it. The fallback to the price of D-1 belongs to the live script (E1). First look on the training and validation data (2026-12-20): the Swiss price of D alone has an MAE of 23.8 €/MWh on the validation year (the price of D-1: 31.2), correlation 0.71; in the German hours above 250 €/MWh it is 201 on average against 379, in the negative hours it stays positive. It carries the level of day D, hardly the spikes; whether it adds to the other inputs decides B1.
+- [x] **A4. Derived inputs** (2026-12-21, computed features in `src/spotforecast/data/features.py`, tested in `tests/test_pipeline.py`):
+  - (a) **`corrected forecast load`**: the load forecast plus the mean error of the same hour on D-2 to D-8; every error used is at least 48 hours old and so known at 12:00 on D-1 for every hour of D (test: changing the measured load from D-1 on does not change it). The simplest leak-free form of the correction; a model of the error that also uses the morning of D-1 is a refinement for B1 if this helps.
+  - (b) **`gas marginal cost`** = (gas price + 0.202 t/MWh × CO₂ price) / 0.5 and **`lignite marginal cost`** = 1.1 t/MWh × CO₂ price + 5 €/MWh, in €/MWh of electricity, used shifted like the prices (`_lag12`); 0.202 t per MWh of gas at an efficiency of 50 % makes 0.404 t per MWh of electricity, not the 0.37 of the plan, so that fuel and CO₂ share one efficiency. For a linear model they are combinations of the prices it already has; they matter for trees and networks. **Hard coal is left out**: the coal future on Yahoo Finance (MTF=F) ends on 26 December 2025 and the contract months are not listed, so the whole year 2026 is missing; no other free daily source was found. A candidate is the monthly coal price of the World Bank (Pink Sheet, CC BY 4.0, published at the start of the next month), to be tested in B1 only if the gas and lignite costs help.
+  - (c) **`forecast residual load ramp`**: the change of the forecast residual load from the hour before (Trebbien et al. 2023).
+- [x] **A5. Yardstick in code** (2026-12-21): `src/spotforecast/backtest.py` (tests `tests/test_backtest.py`). Unscaled day windows (`day_data`), a walk-forward with retraining every month, week (from Monday) or day on all days before the period, weights of the training days (`recency_weights`, $w_t = (1-\gamma)^{T-t}$ with $1/\gamma$ = the effective memory), the seasonal naive forecast (D-7 on Monday, Saturday and Sunday, D-1 otherwise), forecast tables per hour with quantile columns, the metrics of the rules (`metrics`: MAE, RMSE, rMAE, bias, MAE of the hours above 250 and below 0 with hits and false alarms, CRPS and pinball loss of the outer quantiles; `brier`, `reliability`; `by_period` per quarter or month; `compare`: the change per quarter for the 3-of-4 rule and Diebold-Mariano), saved per period so that a run continues after an interruption; `fit_lgbm` takes weights per day. Check against model v3: LightGBM v3 with monthly refits, seed 1, on the validation year forecasts exactly the same days and prices as `walk_forward.py` of phase 3 and has an MAE of 13.59 against 13.66; the forecasts differ by 2.9 €/MWh per hour on average because LightGBM puts a bin boundary at 0, which is the mean in the scaled data of phase 3 and 0 €/MWh in the unscaled data (inputs identical up to 0.004 MW, scaling the target changes nothing). So the reference of B is recomputed with this module.
+- [ ] **A6. Model code, without choices** (code written 2026-12-21, daily LEAR run done; open: the GPU timing). LEAR (`src/spotforecast/models/lear.py`, as in the benchmark: a LASSO per hour on the prices of D-1, D-2, D-3 and D-7 and the exogenous forecasts, penalty by LARS and AIC, the mean of the windows 8 weeks, 12 weeks, 3 and 4 years, recalibrated daily) and NBEATSx (`src/spotforecast/models/nbeatsx.py`, own implementation: the interpretable configuration with trend, daily seasonality and exogenous basis, a backcast of 168 hours, outputs for a point, several quantiles and a Johnson SU distribution, a warm-start mode), each with tests and a sanity check; the time of one NBEATSx fit on the laptop CPU and a Colab GPU, which sets the budget of C. Runs while A2 waits for the token.
+  - **LEAR** (`src/spotforecast/models/lear.py`, `tests/test_lear.py`, config `configs/lear_benchmark.toml`): inputs and transformation as in epftoolbox (median and MAD, then asinh); the penalty by the AIC on the LARS path with the variance of the target as noise variance, as in the scikit-learn versions of the benchmark (newer versions need it given, also for the windows of 56 and 84 days with fewer days than inputs); the windows' models keep 4 to 17 inputs per hour. One recalibration (4 windows × 24 hours) takes 8 seconds, daily over the validation year about 50 minutes. Check with monthly recalibration and the benchmark inputs (load forecast, forecast residual load, calendar; no fuel prices): MAE 14.60 on the validation year, rMAE 0.474 (LightGBM v3 monthly: 13.4). **Daily recalibration** (the way of the benchmark; 2026-12-21, about 1.5 hours next to other runs; `logs/backtest_lear_benchmark_day.log`, forecasts `logs/backtest/lear_lear_benchmark_day.csv`): MAE **13.82**, RMSE 29.32, rMAE 0.449, bias −0.74; per quarter 12.37, 12.65, 16.98, 13.26 (monthly: 13.21, 12.93, 18.17, 14.08); MAE in the extreme hours 45.9 (monthly 48.0), spikes above 250 €/MWh hit 8 of 94 without a false alarm (monthly 3 with 1), negative hours hit 211 of 459 with 10 false alarms (monthly 199 with 16). Against monthly recalibration: 0.78 better, better in all 4 quarters, Diebold-Mariano p < 0.0001. So LEAR gains clearly from the daily refit, with the benchmark inputs alone (no fuel prices, no neighbours) close to LightGBM v3; which interval LEAR keeps is decided in C2. Once during the year scikit-learn's LARS warned of an overflow in a division (a step with an almost collinear input); the run is otherwise normal.
+  - **NBEATSx** (`src/spotforecast/models/nbeatsx.py`, `tests/test_nbeatsx.py`): stacks of trend (polynomial of degree 2), daily profile (11 harmonics of 24 hours) and exogenous basis, doubly residual; outputs point (MAE, MSE or Huber), 7 quantiles (pinball, sorted) or Johnson SU (log-likelihood, checked against scipy); median and MAD normalization, optionally asinh; Adam with the learning rate halved three times, early stopping on the last 56 days of the training data (not trained on), weights of the days, warm start. In `backtest.py` with `--model nbeatsx`. Laptop CPU (6 threads), 2.9 million parameters with the benchmark inputs: about 40 ms per step of 128 days, a fit of 3000 steps about 2 minutes; after only 300 steps the MAE on April 2024 is 10.5 (LightGBM v3 with monthly refits: 10.4). Monthly refits over two years with 3 seeds would take about 2.5 hours on the CPU; weekly ones belong on the GPU.
+    - **Time of one complete fit** (`python -m spotforecast.models.nbeatsx --config <config>`: trained on the days before the validation year with early stopping, evaluated on April 2024; 2026-12-21, laptop CPU, 6 threads): with the inputs of `lgbm_v3` 1,800 steps (best step 800), 68 seconds, MAE 16.0; with the benchmark inputs of `lear_benchmark` 2,000 steps (best 1,000), 78 seconds, MAE 12.0. So one year with refits every month / week / day takes about 0.25 / 1.1 / 7.5 hours per seed on the CPU. The difference of the inputs is one month and no decision, but a hint for C: `lgbm_v3` has no calendar of day D, which the NBEATSx gets only through its inputs (LightGBM gets it otherwise). Fits of only 200 steps scatter between 15 and 32 €/MWh with the `lgbm_v3` inputs, too few for any comparison. Open: the same command on a Colab GPU (the cell is in the hand-over to the user).
+
+### Stage B: shared training decisions (LightGBM, locally)
+
+- [ ] **B1. Feature groups**: outages and margin, forecasts of the neighbours, Swiss price of D, corrected load forecast, marginal costs (instead of or next to the raw gas and CO₂ prices), ramps. Forward selection as in P4b, monthly refits as in model v3, the rules of the feature groups and the spike criterion.
+- [ ] **B2. Target transformation**: the price level as in v3; the price minus its long-term seasonal component, extrapolated into day D with a first forecast (Chęć, Uniejewski and Weron 2025); asinh after a normalization by median and MAD. Measured on LightGBM and LEAR, because the evidence is for linear models and the anchor to D-1 lost for LightGBM in phase 3; the spike criterion decides with.
+- [ ] **B3. Weighting of the training days × retraining interval**, as a grid with one seed, the finalists with three:
+  - weights: none; recency, $w_t = (1-\gamma)^{T-t}$ with an effective memory of 1, 2 and 4 years; similarity of the days (nearest neighbours in gas price and residual load); averaging of models on the last 1, 2 and 4 years and on all days;
+  - intervals: month, week, day (LightGBM about 1, 4 and 25 minutes per seed and year).
+  - **Why weekly is a candidate**: recent networks on German prices are retrained weekly to save compute (NBMLSS, QNBM), the benchmark retrains daily; a direct comparison of the two was not found. For LightGBM each shorter interval gained about 0.2 €/MWh so far (validation year: never 13.86, every quarter 13.63, every month 13.39).
+  - **What retraining can do for spikes**: it changes the parameters, not the inputs. It helps when spikes come in episodes (they do, notebook 07) and when the level moves; a spike that the inputs do not show is not hit by a model retrained daily either. The spike criterion is therefore reported for every interval.
+- Result of B: the data config of v4 (inputs, target, weights, interval), used by every model of C.
+
+### Stage C: the training of each model (validation year)
+
+- [ ] **C1. LightGBM v4**: the loss (table "Losses" below; v3 used the squared error), `linear_tree`, a small tuning; quantile models (one per quantile level) for the combination; three seeds.
+- [ ] **C2. LEAR v4**: as in the benchmark with the inputs and target of B; recalibrated daily by construction; a probabilistic forecast by quantile regression on its forecasts; its gas coefficient over time as a byproduct for the notebooks.
+- [ ] **C3. NBEATSx v4**, first on the fixed split (trained until March 2024, no early stopping on the validation year):
+  - (a) a small architecture search around the choices of the paper;
+  - (b) output and loss (table "Losses"): absolute error, several quantiles, Johnson SU, CRPS; the median is the point forecast, so the MAE stays comparable with v3;
+  - (c) the anchor variant (the level of the last day subtracted and added back);
+  - (d) the ensemble from different configurations (training windows, early-stopping sets) instead of seeds alone;
+  - (e) optional: training on Germany with AT, NL, BE and FR, if A2 delivered their data;
+  - finalists with three seeds.
+- [ ] **C4. NBEATSx interval** in the walk-forward: a full refit every month against every week (3 seeds over two years: about 1.5 against 7 GPU hours); daily only as a warm start (continuing the training of the day before for a few hundred steps), and only if B3 showed daily clearly better than weekly.
+- [ ] **C5. Member forecasts** of every finalist in the walk-forward from April 2023 to March 2025, point and quantiles: the first year warms up the combination weights, the second evaluates them; the LSTM of v3 as a reference.
+
+### Stage D: model selection and combination
+
+- [ ] **D1. Combination**: equal weights; Bernstein Online Aggregation (one weight per member that follows its recent errors); CRPS learning (below), so that the tails can come from another member than the centre.
+- [ ] **D2. Reconciliation of hours and blocks** (THieF, Lipiecki et al. 2025): forecasts of the means of blocks of 2 to 24 hours, the daily mean included, reconciled with the hourly forecasts.
+- [ ] **D3. Event probabilities** for prices above 250 and below 0 €/MWh from the combined quantiles, recalibrated for these events (outcome-conditional recalibration, Wessel et al. 2026); Brier score and reliability diagram. A separate spike classifier (Hagfors et al. 2016) only if the quantiles are badly calibrated.
+- [ ] **D4. Selection** of the members and the combination by the rules; nothing of A to C changes here.
+
+### Stage E: freeze and test
+
+- [ ] **E1. Freeze**: configs and code committed, the date in the report.
+- [ ] **E2. The test** (go-ahead of the user, once): the downloads refreshed under new file names; the walk-forward of v4 and v3 over the live days from 29 October 2026 (at least three months); a report with all metrics of the rules and Diebold-Mariano against v3; in addition the seen period April 2025 to October 2026, with the note of phase 3.
+- [ ] **E3. Export** of the final models (`models/final_v4/`) for live forecasts.
+- [ ] **E4. Documentation**: the method document (P7) for phases 3 and 4, the results and explanation notebooks of v4, the README.
+
+### Losses
+
+The yardstick stays fixed (the metrics of the rules); the loss is free and is decided on the validation year like any other setting (C1, C3); `train.py` gets the new losses as options. The MAE is minimized by the median of the price given the inputs, the squared error by the mean: LightGBM v3 trained on the squared error, the LSTM on Huber, both were judged by the MAE.
+
+| Loss | Estimates | Why it is a candidate | Risk |
+|---|---|---|---|
+| squared error (LightGBM v3) | the mean | spikes pull the forecast up | does not match the MAE |
+| absolute error, pinball at 0.5 | the median | matches the MAE exactly | says nothing about the risk of spikes |
+| Huber (LSTM v3) | between both | robust | the threshold has to be chosen |
+| several quantiles (pinball) | median and tails | the risk of spikes; the basis of CRPS learning | more outputs; whether the median improves too shows only the measurement |
+| Johnson SU distribution (log-likelihood) | the whole distribution with heavy tails | better than LEAR and DNNs on German prices (Marcjasz et al. 2023) | the training can be unstable |
+| CRPS directly | the whole distribution | more robust than the log-likelihood | |
+| asinh target | the median after the transformation | up to 14.6 % lower errors for LEAR (Uniejewski 2025) | can make spikes worse; decided in B2 with the spike criterion |
+| spike hours weighted higher | | hits spikes more often | more false alarms; only with the false alarms as criterion |
+
+The pinball loss of a quantile forecast $q$ at level $\tau$ for the price $y$ is $L_\tau(q, y) = \tau\,(y - q)$ if $y \ge q$ and $(1-\tau)\,(q - y)$ otherwise: at $\tau = 0.95$ a forecast that is too low costs 0.95 per €/MWh, one that is too high 0.05, so the quantile rises until only 5 % of the prices lie above it.
+
+### CRPS learning
+
+The CRPS scores a forecast distribution $F$ against the price $y$; it is the pinball loss averaged over all levels,
+
+$$\text{CRPS}(F, y) = 2\int_0^1 L_\tau(q_\tau, y)\,d\tau ,$$
+
+and equals the absolute error for a point forecast: it is the MAE of distributions, and it cannot be gamed by forecasting extremes all the time. CRPS learning (Berrisch and Ziel 2023; for the 24 hours of a day 2024) combines the quantile forecasts $q_{k,\tau,d}$ of the members $k$ as
+
+$$\tilde q_{\tau,d} = \sum_k w_{k,\tau,d}\; q_{k,\tau,d} :$$
+
+every quantile level $\tau$ has its own weights; after every day they move towards the members whose pinball loss at that level was lower recently (online, like Bernstein Online Aggregation); they are smoothed over the levels (and the hours), so that neighbouring quantiles do not jump. If LightGBM is better in the upper tail and NBEATSx in the centre, the 95 % quantile comes mostly from LightGBM and the median from NBEATSx, which equal weights or one weight per member cannot do. Every member needs quantiles: NBEATSx through its output (C3), LightGBM through one model per level (C1), LEAR through quantile regression on its forecasts (C2). The authors' implementation is the R package `profoc`; in Python the core is a few dozen lines. Nitka and Weron (2023) found more accurate forecasts with it, but no extra profit in a bidding study.
+
+### The risk of extreme prices
+
+Two different aims:
+
+- **Hitting spikes more often** needs information in the inputs; no method hits a spike that the inputs do not show. In v4: outages and margin (A2), corrected load forecast (A4), forecasts of the neighbours (A2), the Swiss price of D (A3; it carries the level more than the spikes).
+- **Making the risk visible**: quantiles and distributions (C1, C3), combined with weights per quantile (D1) and recalibrated for the events (D3). For the outermost tail, extreme value theory (a generalized Pareto distribution, Keles, Hadzi-Mishev and Paraschiv) if the Johnson SU tails are too thin.
+- **Not done**: weighting spike hours higher without the false alarms as criterion; foundation models as members; data that cost money (EXAA, futures, bid curves).
+
+### Where the user steps in
+
+| When | What | Why |
+|---|---|---|
+| now | register at ENTSO-E (done: the user has the token since 2026-12-21); store the token as the environment variable `ENTSOE_API_KEY` on the laptop and as a Colab secret; never in the chat or the repository | A2 needs it, and B waits for A2 |
+| now | store the user name and password of the ENTSO-E account as the environment variables `ENTSOE_USERNAME` and `ENTSOE_PASSWORD` (user level, like the token), then restart VS Code; never in the chat or the repository (done 2026-12-21) | the outages as known at 12:00 on D-1 come from the File Library, which does not accept the token |
+| after A3 | confirm the exception of the information set for the Swiss price (done 2026-12-21: allowed, as long as it is normally known at 12:00) | it changes the rules |
+| at the end of every stage | decide on the proposals; commit and push | a stage is closed only with the decision of the user |
+| before every long local run | the go-ahead (with a live log) | it is the user's laptop |
+| C3 to C5 | run the Colab cells (GPU) and send their output; upload data that is not in the repository (fuel, ENTSO-E cache, new SMARD file) to Drive | the GPU runs |
+| D4 | conflicts between the MAE and the spike criterion | rule |
+| E2 | the go for the single test | it can only be run once |
+
+### Compute (estimates; A6 measures NBEATSx)
+
+| Run | Where | Estimate |
+|---|---|---|
+| LightGBM, one fit | laptop | about 4 seconds |
+| B1 forward selection | laptop | 1 to 2 hours |
+| B3 grid with one seed, finalists with three | laptop | about 2 hours plus 1 hour |
+| LEAR, walk-forward over one year, daily, four windows | laptop | under an hour |
+| NBEATSx, one fit | laptop CPU / Colab GPU | 68 to 78 seconds on the CPU (measured, A6) / open (paper: 75 to 82 seconds on an RTX 2080) |
+| NBEATSx, 3 seeds over two years: monthly / weekly / daily | laptop CPU (from the measured fit) / Colab GPU | about 1.5 / 6.5 / 45 hours / open |
+
+Free Colab has a GPU quota (reached once in phase 3): long runs go in blocks and continue where they stopped. Weekly retraining is affordable in blocks, daily full refits are not.
+
+### Open decisions of the user
+
+1. The test design of E2: the live days from 29 October 2026 (at least three months), plus the seen period with the note (proposal).
+2. The exception for the Swiss price, after A3 (decided 2026-12-21: allowed).
+3. The optional training on several markets (C3e): it needs the ENTSO-E data of four more zones.
