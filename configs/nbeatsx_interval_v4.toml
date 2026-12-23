@@ -1,0 +1,28 @@
+# C4 of phase 4 (ROADMAP.md, section "Model v4"): the retraining interval of NBEATSx in the walk-forward over the
+# validation year, with the training chosen in C3 (configs/nbeatsx_round2_v4.toml): the 23 quantiles, the window
+# average of B3, the learning rate 3e-4 and 56 random early-stopping days; the median is the point forecast. Monthly
+# against weekly, the cheaper first, by the rule of B as in B3 (0.1, 3 of 4 quarters, here on the CRPS); daily full
+# refits are out of the budget, and B3 found daily only 0.12 better than weekly for LightGBM.
+#     python scripts/model_variants.py --study nbeatsx_interval_v4   # on a GPU: about 45 minutes monthly, 3 hours weekly
+# 3 seeds: with the window average the seeds of NBEATSx lie close together (C3, second round: 14.63 to 14.87).
+
+config = "nbeatsx_c3"
+seeds = [1, 2, 3]
+
+min_gain = 0.1
+min_better_quarters = 3
+every_seed = false
+
+[[variants]]
+name = "month"
+model = "nbeatsx"
+interval = "month"
+weighting = {kind = "windows", windows = [365, 730, 1461]}
+nbeatsx = {output = "quantiles", lr = 3e-4, val_mode = "random"}
+
+[[variants]]
+name = "week"
+model = "nbeatsx"
+interval = "week"
+weighting = {kind = "windows", windows = [365, 730, 1461]}
+nbeatsx = {output = "quantiles", lr = 3e-4, val_mode = "random"}

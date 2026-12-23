@@ -101,7 +101,11 @@ Stage C trains each model for itself, with the same rules:
   share of $[0, 1]$ that level $\tau_k$ stands for; the plain mean would overweight the tails, where the levels lie
   closer together. The inputs are normalized by their median and MAD, the covariates then through the asinh: a
   covariate that is zero half of the time, like a solar forecast, has a small MAD, and its peaks would otherwise lie
-  a hundred units out. Then the retraining interval is measured for the network itself (C4).
+  a hundred units out. The training kept: one network with the quantile output, averaged like LightGBM over
+  networks trained on the last 1, 2, 4 years and on all days, a learning rate of $3\cdot10^{-4}$, and early stopping
+  on 56 days drawn at random from the training days instead of the last 56, which would all lie in one season; its
+  median is its point forecast, so one network gives both. Then the retraining interval is measured for the network
+  itself (C4).
 
 The forecasts are combined per quantile and turned into probabilities of prices above 250 and below 0 €/MWh (D), and
 the frozen model is tested on the live days (E). The literature behind each step is collected in [docs/literature.md](docs/literature.md).
