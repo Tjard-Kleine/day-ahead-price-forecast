@@ -121,3 +121,27 @@ def test_the_crps_loss_weights_every_level_by_its_share_of_the_unit_interval():
     mean = loss_per_hour(output, y, NBeatsXConfig(output="quantiles")).numpy()
     assert np.allclose(mean, np.mean([pinball(output[:, _k].numpy(), y.numpy(), _l)
                                       for _k, _l in enumerate(QUANTILES)], axis=0), atol=1e-6)
+
+
+def test_a_covariate_that_is_zero_half_of_the_time_stays_bounded_after_the_asinh():
+    rng = np.random.default_rng(0)
+    X, Y = windows(60)
+    solar = np.where(np.arange(24) % 24 < 12, 0.0, rng.uniform(0, 1000, (60, 24)))  # zero at night
+    Y[:, :, 1] = solar + 1.0  # the load column stands in for the solar forecast
+    from spotforecast.models.nbeatsx import Inputs
+    cols = columns(FEATURES, TARGETS)
+    peaks = {}
+    for scaling in ["asinh", "median", "price"]:
+        inputs = Inputs(X, Y, cols, NBeatsXConfig(covariate_scaling=scaling))
+        peaks[scaling] = float(inputs(X, Y)[1].abs().max())
+    assert peaks["asinh"] < 10 < peaks["median"] and peaks["price"] == peaks["median"]  # "price": as the price, level
+    with pytest.raises(ValueError):
+        Inputs(X, Y, cols, NBeatsXConfig(covariate_scaling="std"))
+
+
+def test_the_trend_in_backcast_lengths_stays_within_one():
+    from spotforecast.models.nbeatsx import Block
+    block = Block("trend", 10, 0, NBeatsXConfig(backcast=168, degree=2))
+    assert float(block.basis_back.abs().max()) <= 1.0 and float(block.basis_fore[1:].abs().max()) < 1.0  # row 0: 1
+    old = Block("trend", 10, 0, NBeatsXConfig(backcast=168, degree=2, trend_time="day"))
+    assert np.isclose(float(old.basis_back.abs().max()), 49.0)

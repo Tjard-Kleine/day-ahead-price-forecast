@@ -2,8 +2,9 @@
 # day D (Monday, Saturday, Sunday, public holiday), which the network always gets (A6: without it 16.0 instead of 12.0
 # on April 2024; LightGBM reads the weekday from the prices of D-1 and D-7). The covariates of day D come with their
 # values of the backcast window where they are also history features; the gas and CO2 price enter with their last value.
-# The settings of the network are the defaults of NBeatsXConfig; the variants of C3 change them.
-#     python scripts/model_variants.py --study nbeatsx_variants_v4
+# The settings of the network are the defaults of NBeatsXConfig (with the input scaling corrected after the first
+# screen, see configs/nbeatsx_c3_first.toml); the variants of C3 change them.
+#     python scripts/model_variants.py --study nbeatsx_screen_v4
 
 base = "lgbm_b1"
 model_name = "nbeatsx_c3"

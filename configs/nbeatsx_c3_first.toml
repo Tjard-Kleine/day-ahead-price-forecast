@@ -1,0 +1,12 @@
+# The NBEATSx of the first screen of C3 (2026-12-23, configs/nbeatsx_variants_v4.toml): the inputs of nbeatsx_c3 with
+# the scaling of A6, the covariates scaled like the price (median and MAD only, unless the price takes the asinh) and the
+# trend in days. The solar forecast of Austria, zero half of the time, then reached a hundred units; the corrected
+# scaling is the default of NBeatsXConfig (configs/nbeatsx_c3.toml, configs/nbeatsx_screen_v4.toml). Kept so that the
+# first screen can be reproduced and its cached forecasts belong to its config.
+
+base = "nbeatsx_c3"
+model_name = "nbeatsx_c3_first"
+
+[nbeatsx]
+covariate_scaling = "price"
+trend_time = "day"

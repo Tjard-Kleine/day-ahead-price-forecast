@@ -1,10 +1,11 @@
-# C3 of phase 4 (ROADMAP.md, section "Model v4"): the training of NBEATSx on the fixed split, trained once on the days
-# until March 2024 (early stopping on days of the training data, never on the validation year) and evaluated on the
-# validation year. A screen: every variant changes one thing against the reference and is judged against it; the
-# variants that pass are combined in a second round, and only that combination is run in the walk-forward of C4.
-#     python scripts/model_variants.py --study nbeatsx_variants_v4   # on a GPU: about 10 to 30 seconds per fit
+# C3 of phase 4 (ROADMAP.md, section "Model v4"), the FIRST screen of NBEATSx (run on Colab on 2026-12-23): its model had
+# the input scaling of A6, under which the solar forecast of Austria reached a hundred units (configs/nbeatsx_c3_first.toml).
+# Kept as the record of that run; the screen with the corrected scaling is configs/nbeatsx_screen_v4.toml.
+# The fixed split: trained once on the days until March 2024 (early stopping on days of the training data, never on
+# the validation year) and evaluated on the validation year. Every variant changes one thing against the reference.
+#     python scripts/model_variants.py --study nbeatsx_variants_v4
 
-config = "nbeatsx_c3"
+config = "nbeatsx_c3_first"
 seeds = [1, 2, 3]
 interval = "none"
 screen = true

@@ -99,7 +99,9 @@ Stage C trains each model for itself, with the same rules:
   against the reference; the variants that pass are combined and confirmed together. The quantile output can be
   trained on the mean pinball loss of its levels or on the CRPS directly, $2\sum_k w_k L_{\tau_k}$, where $w_k$ is the
   share of $[0, 1]$ that level $\tau_k$ stands for; the plain mean would overweight the tails, where the levels lie
-  closer together. Then the retraining interval is measured for the network itself (C4).
+  closer together. The inputs are normalized by their median and MAD, the covariates then through the asinh: a
+  covariate that is zero half of the time, like a solar forecast, has a small MAD, and its peaks would otherwise lie
+  a hundred units out. Then the retraining interval is measured for the network itself (C4).
 
 The forecasts are combined per quantile and turned into probabilities of prices above 250 and below 0 €/MWh (D), and
 the frozen model is tested on the live days (E). The literature behind each step is collected in [docs/literature.md](docs/literature.md).
@@ -124,6 +126,7 @@ python scripts/backtest.py --config lgbm_b1  # LightGBM of v4 in the walk-forwar
 | `scripts/retraining.py` | B3: weights of the training days × retraining interval |
 | `scripts/model_variants.py` | stage C: variants of the training of one model (loss, settings, inputs, quantiles), decided by the rules |
 | `scripts/time_nbeatsx.py` | the time of one NBEATSx fit, on a GPU or the CPU |
+| `scripts/diagnose_nbeatsx.py` | the training of NBEATSx examined: early stopping, seeds, calibration, retraining |
 | `scripts/v3_walk_forward.py` | model v3 refitted every month over the validation year |
 | `scripts/v3_final.py` | the test report of model v3, its dry run on the validation year and the export to `models/v3/` |
 

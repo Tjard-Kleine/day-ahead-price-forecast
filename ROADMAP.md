@@ -942,6 +942,36 @@ can get the data with one script and their own account.
     - **Variants**, 3 seeds each. Point outputs, by the MAE and the rule of a model change: the reference (A6: the absolute error, one block per stack, 2 layers of 512 units, a backcast of 168 hours, learning rate 1e-3, the last 56 training days for early stopping); the squared error; Huber; the anchor; 3 blocks per stack; 256 and 1,024 units; dropout 0.1; learning rate 3e-4; 56 random early-stopping days. By the rule of B (f): the asinh after median and MAD, and the window average of B3 (also the ensemble over training windows of (d)). Probabilistic outputs, by the CRPS and the rule of a model change: the 23 quantiles with the mean pinball loss (reference), the same with the CRPS loss, and the Johnson SU distribution.
     - **Not in the screen**: (e), the training on several markets, needs the data of four more zones (open decision 3); an ensemble over early-stopping sets beyond the window average is left to the combination of D.
     - **Checks**: tests (no variant uses the price of day D; the anchor is the mean of day D-1 in normalized prices and is added back; the CRPS loss equals the weighted pinball loss; the screen judges against the reference; the settings of model config and variant are merged; the fixed split is one period); a run of the whole chain on the laptop CPU with 30 training steps (a test of the code, no result).
+  - **Result of the screen** (2026-12-23, Colab T4, run by the user; output in `logs/nbeatsx_variants_v4_colab_output.txt`, the CSV on Drive). For comparison, LightGBM with the inputs of B1 and the settings of v3 on the same fixed split: MAE **13.30** (seeds 13.35, 13.45, 13.51; per quarter 12.06, 12.25, 16.71, 12.17; bias −0.97).
+
+    | Variant | MAE | Seeds 1, 2, 3 | Per quarter | Bias | Extreme MAE | Spikes hit / false alarms | Against the reference |
+    |---|---|---|---|---|---|---|---|
+    | point (reference) | 15.88 | 16.70, 17.73, 18.14 | 11.40, 13.55, 21.70, 16.90 | −2.1 | 51.3 | 7 / 19 | |
+    | squared error | 19.59 | 19.11, 19.84, 24.45 | 17.37, 21.98, 22.93, 15.97 | +7.3 | 58.1 | 7 / 20 | −3.71 |
+    | Huber | 23.46 | 25.84, 24.17, 22.44 | 25.24, 30.43, 21.23, 16.70 | +10.3 | 80.4 | 9 / 15 | −7.58 |
+    | anchor | 19.46 | 22.83, 20.50, 19.16 | 18.69, 21.73, 21.82, 15.47 | +3.5 | 62.0 | 23 / 37 | −3.58 |
+    | 3 blocks per stack | 18.14 | 20.05, 23.05, 19.51 | 15.31, 18.46, 22.03, 16.72 | +2.0 | 58.8 | 4 / 13 | −2.26 |
+    | 256 units | 19.39 | 19.37, 19.32, 23.02 | 17.35, 20.39, 22.35, 17.42 | +1.4 | 66.9 | 4 / 15 | −3.51 |
+    | 1,024 units | 16.75 | 18.73, 16.34, 19.89 | 12.85, 15.57, 21.89, 16.69 | +1.1 | 54.1 | 8 / 17 | −0.87 |
+    | dropout 0.1 | 18.93 | 15.57, 22.02, 22.15 | 16.42, 19.35, 21.81, 18.10 | +1.3 | 68.4 | 4 / 11 | −3.05 |
+    | learning rate 3e-4 | 17.82 | 19.80, 17.24, 21.21 | 15.91, 17.41, 21.83, 16.09 | +5.0 | 53.5 | 14 / 16 | −1.94 |
+    | random early-stopping days | 18.14 | 18.25, 18.93, 22.48 | 14.44, 16.49, 22.83, 18.84 | −1.9 | 54.7 | 7 / 15 | −2.27 |
+    | asinh (rule of B) | 16.02 | 16.68, 16.64, 17.07 | 13.98, 16.49, 18.70, 14.89 | −1.6 | 58.3 | 4 / 1 | −0.15, 2 quarters better |
+    | window average (rule of B) | 16.59 | 16.52, 20.22, 15.64 | 12.52, 15.70, 20.90, 17.24 | −1.1 | 53.7 | 4 / 9 | −0.71 |
+
+    | Probabilistic | CRPS | Per quarter | Median: MAE, bias | Pinball 0.01 / 0.99 | Below $q_{0.05}$ / above $q_{0.95}$ | Against the reference |
+    |---|---|---|---|---|---|---|
+    | quantiles, mean pinball (reference) | 16.11 | 14.25, 19.35, 18.68, 12.03 | 20.85, +9.9 | 1.52 / 2.20 | 24.6 % / 7.3 % | |
+    | quantiles, CRPS loss | 16.55 | 15.72, 19.54, 18.08, 12.75 | 21.23, +7.2 | 1.73 / 2.16 | 20.1 % / 7.7 % | −0.44 |
+    | Johnson SU | 15.33 | 12.87, 16.08, 17.65, 14.70 | 18.52, +0.9 | 3.21 / 3.69 | 27.1 % / 21.5 % | +0.78, 3 quarters, DM p 0.005, flag: extreme MAE +3.7 |
+
+    - **By the rule**: no point variant passes, the reference stays; of the probabilistic outputs the Johnson SU distribution passes (+0.78 CRPS in 3 of 4 quarters), with the flag of the spike criterion.
+    - **The network is unstable**: the single seeds of the reference lie 1.4 €/MWh apart (LightGBM: 0.16), and their mean (15.88) is 0.8 to 2.3 better than each of them. With this noise three seeds cannot show a difference of 0.5, and the rule "every seed better" is out of reach for almost any variant (dropout has the best single seed, 15.57, and the two worst ones).
+    - **The fixed split measures mainly the drift**: right after the training NBEATSx is better than LightGBM (second quarter of 2024: 11.40 against 12.06), but it falls behind with every quarter without retraining (13.55 against 12.25, 21.70 against 16.71, 16.90 against 12.17). The screen therefore ranks the variants largely by how they survive a year without retraining, which does not matter when the model is retrained every month or week (C4). The asinh, for example, is worse in the first two quarters and much better in the last two (18.70 against 21.70 in the Dunkelflaute quarter).
+    - **The quantiles are badly calibrated**: 24.6 % of the prices lie below the 5 % quantile, the median is 9.9 €/MWh too high, and already in the first quarter the CRPS (14.25) is above the MAE of the point output (11.40), so it is not only the drift. The Johnson SU distribution has the better centre but much worse tails (pinball loss at 0.01 and 0.99 twice as high, 21.5 % of the prices above its 95 % quantile, 4 instead of 10 spikes hit).
+    - **The cause, found the same day: a defect of the input scaling of NBEATSx (A6).** The covariates were normalized by median and MAD like the price. The solar forecast of Austria is zero half of the time, so its MAD is small (median 18, scale 26.7 MW) and its peaks reached 98.7 units (99th percentile 48.7; every other input stays below 6). Through the exogenous block and the doubly residual chain, the untrained network passed residuals of about 14 instead of 0.8 to the next block. The trend basis added to this: in days, its square reaches 49 at the start of a backcast of a week. This fits the observations: the asinh variant, which also put the covariates through the asinh, had the narrowest seeds (16.68, 16.64, 17.07). LightGBM is not affected (trees do not depend on the scale); LEAR normalizes its inputs by median and MAD as well, but as a linear model it only changes the effective penalty of that input (not examined further).
+    - **Correction** (`nbeatsx.py`): the covariates go through the asinh after median and MAD (`covariate_scaling = "asinh"`; the price keeps the level of B2 unless a variant asks for the asinh), and the trend is counted in backcast lengths, so its powers stay within $[-1, 1]$ (`trend_time = "backcast"`). In the untrained network every block then outputs 0.1 to 0.5 units and the residual stays at the size of the prices (0.8). The old setting stays available (`configs/nbeatsx_c3_first.toml`, to which `configs/nbeatsx_variants_v4.toml`, the record of the first screen, now points; checked: it gives the forecasts of the old code to the last digit).
+    - **Consequence**: the first screen decides nothing. It is repeated with the correction as `configs/nbeatsx_screen_v4.toml` (the same variants, a new name, so that the cached forecasts of the first screen are not taken), followed by a diagnosis on Colab (the best step of every fit, ten instead of three seeds, training without early stopping, monthly retraining, the calibration of the quantiles per quarter). Of the probabilistic outputs the quantiles would have stayed by the precedent of B2 even though the Johnson SU distribution passed, because its tails were clearly worse; this is judged again on the corrected screen.
 - [ ] **C4. NBEATSx interval** in the walk-forward: a full refit every month against every week (3 seeds over two years: about 1.5 against 7 GPU hours); daily only as a warm start (continuing the training of the day before for a few hundred steps), and only if B3 showed daily clearly better than weekly.
 - [ ] **C5. Member forecasts** of every finalist in the walk-forward from April 2023 to March 2025, point and quantiles: the first year warms up the combination weights, the second evaluates them; the LSTM of v3 as a reference.
   - **Started 2026-12-23 in the night for LightGBM and LEAR**, in the absence of the user, with the proposals of B3, C1 and C2 (computing only, no decision: if the user decides otherwise, only the computing time is lost). `configs/lgbm_members_v4.toml`: the point LightGBM retrained every day with the window average (seeds 1 to 3) and the quantile LightGBM retrained every month (seed 1). Their validation year is the same computation as in B3 and in the screen of C1 (checked: the same forecasts to the last digit on two days of two seeds and one month of the quantiles), so those forecasts were copied and only April 2023 to March 2024 is computed (`logs/lgbm_members_v4_q1.log` to `q4.log`, `logs/lgbm_members_v4_quantiles.log`). LEAR with the fuel prices has its forecasts from 27 March 2023 on already (C2); for the QRA of the first year it also runs on 21 March 2022 to 26 March 2023 (`logs/lear_variants_v4_ext2022_1.log` to `4.log`), where its window of 1456 days is cut to the days since October 2018 (LEAR takes the days there are).
@@ -1033,11 +1063,24 @@ if not os.path.exists(REPO):
 !python -m pytest tests/test_nbeatsx.py tests/test_variants.py -q
 ```
 
-C3, the screen of NBEATSx on the fixed split (14 variants with 3 seeds, about 15 to 30 minutes); send back the output from "point variants, each against the reference" on:
+C3, the first screen (done 2026-12-23, with the defect of the input scaling):
 
 ```python
 import torch; assert torch.cuda.is_available(), "no GPU runtime, the usage limit of Colab is probably reached"
 !python -u scripts/model_variants.py --study nbeatsx_variants_v4 2>&1 | tee -a logs/nbeatsx_variants_v4.log
+```
+
+C3, the screen with the corrected scaling (14 variants with 3 seeds, about 15 to 30 minutes); send back the output from "point variants, each against the reference" on:
+
+```python
+import torch; assert torch.cuda.is_available(), "no GPU runtime, the usage limit of Colab is probably reached"
+!python -u scripts/model_variants.py --study nbeatsx_screen_v4 2>&1 | tee -a logs/nbeatsx_screen_v4.log
+```
+
+Then the diagnosis of the corrected reference (`scripts/diagnose_nbeatsx.py`, about 10 minutes): the best step of every fit, the mean of 3 and of 10 seeds, the training without early stopping, the quantiles per quarter, and the walk-forward with monthly retraining; send back the whole output:
+
+```python
+!python -u scripts/diagnose_nbeatsx.py --config nbeatsx_c3 2>&1 | tee -a logs/diagnose_nbeatsx.log
 ```
 
 ### Compute (estimates; A6 measures NBEATSx)

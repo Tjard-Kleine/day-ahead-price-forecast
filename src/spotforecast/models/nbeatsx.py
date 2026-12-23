@@ -5,7 +5,7 @@ A stack of blocks reads the price history of the last L hours (the backcast wind
 covariates of the backcast window and of day D. Every block b is a small MLP that outputs coefficients theta, and
 turns them into a backcast and a forecast with a fixed basis:
 
-- trend: polynomials of degree p in the time t (t / 24, negative in the backcast),
+- trend: polynomials of degree p in the time t, counted in backcast lengths (negative in the backcast),
 - seasonality: sin and cos of 2 pi k t / 24 for k = 1 ... K, the daily profile,
 - exogenous: the covariates themselves, forecast = sum_j theta_j X_j over the 24 hours of day D, so a block can
   scale the load forecast of day D into a price profile.
@@ -17,8 +17,8 @@ profile and covariates explain.
 Outputs: a point forecast (loss "mae", "mse" or "huber"), several quantiles (the mean pinball loss of the levels, or
 the CRPS on their grid, each level weighted by the share of [0, 1] it stands for) or the parameters of a Johnson SU
 distribution (negative log-likelihood); the forecasts of the quantile levels are returned, the median is the point
-forecast. The prices and covariates are normalized by their median and MAD on the training days, optionally followed
-by asinh (the "invariant" transformation of LEAR); with the anchor, the mean price of day D-1 is subtracted from the
+forecast. The prices and covariates are normalized by their median and MAD on the training days, the covariates
+followed by asinh (the "invariant" transformation of LEAR), the prices optionally; with the anchor, the mean price of day D-1 is subtracted from the
 history and the target and added back to the forecast. Training: Adam, the learning rate halved three times, early
 stopping on days of the training data (the last ones or random ones), which are then not trained on (no early stopping
 on evaluated days, ROADMAP.md rules), optional weights of the training days and a warm start from the model of the
@@ -54,7 +54,14 @@ class NBeatsXConfig:
     output: str = "point"  # "point", "quantiles" or "jsu"
     loss: str = "mae"  # of the point output: "mae", "mse" or "huber"; of the quantiles: "pinball" or "crps"
     quantiles: tuple = QUANTILES
-    scaling: str = "median"  # "median" (median and MAD) or "asinh" (the same, then asinh)
+    scaling: str = "median"  # of the price: "median" (median and MAD) or "asinh" (the same, then asinh)
+    # of the covariates: "asinh" (median and MAD, then asinh), "median", or "price" (as the price, the setting of the first
+    # screen of C3): a covariate that is zero half of the time, like the solar forecast, has a small MAD, so median and
+    # MAD alone put its peaks a hundred units out
+    covariate_scaling: str = "asinh"
+    # the time of the trend basis in backcast lengths, so that its powers stay within [-1, 1], or "day" (t / 24, the
+    # setting of the first screen, whose square reaches 49 at the start of a backcast of a week)
+    trend_time: str = "backcast"
     anchor: bool = False  # the mean price of day D-1 subtracted from history and target and added back
     lr: float = 1e-3
     lr_halvings: int = 3
@@ -115,10 +122,13 @@ class Inputs:
 
     def __init__(self, X: np.ndarray, Y: np.ndarray, cols: Columns, config: NBeatsXConfig):
         self.cols, self.config = cols, config
+        if config.scaling not in ("median", "asinh") or config.covariate_scaling not in ("median", "asinh", "price"):
+            raise ValueError(f"Unknown scaling {config.scaling} or {config.covariate_scaling}")
         asinh = config.scaling == "asinh"
+        covariates_asinh = asinh if config.covariate_scaling == "price" else config.covariate_scaling == "asinh"
         self.price = Scaler(X[:, -config.backcast:, 0][..., None], asinh)  # one median and MAD for all hours
-        self.exogenous = Scaler(Y[:, :, cols.exogenous_future], asinh) if cols.exogenous_future else None
-        self.static = Scaler(X[:, -1, cols.static], asinh) if cols.static else None
+        self.exogenous = Scaler(Y[:, :, cols.exogenous_future], covariates_asinh) if cols.exogenous_future else None
+        self.static = Scaler(X[:, -1, cols.static], covariates_asinh) if cols.static else None
 
     def level(self, X: np.ndarray) -> np.ndarray:
         """The anchor (n, 1) in normalized prices: the mean of day D-1 with config.anchor, else 0."""
@@ -146,8 +156,9 @@ class Inputs:
 
 # ----------------------------------------------------------------------------------------------------------- network
 
-def trend_basis(degree: int, times: np.ndarray) -> torch.Tensor:
-    return torch.tensor(np.stack([(times / 24.0) ** p for p in range(degree + 1)]), dtype=torch.float32)
+def trend_basis(degree: int, times: np.ndarray, unit: float=24.0) -> torch.Tensor:
+    """Polynomials of degree 0 to degree in the time in units of `unit` hours."""
+    return torch.tensor(np.stack([(times / unit) ** p for p in range(degree + 1)]), dtype=torch.float32)
 
 
 def seasonality_basis(harmonics: int, times: np.ndarray) -> torch.Tensor:
@@ -162,8 +173,11 @@ class Block(nn.Module):
         L, H = config.backcast, config.horizon
         past, future = np.arange(-L, 0, dtype=np.float64), np.arange(H, dtype=np.float64)
         if kind == "trend":
-            self.register_buffer("basis_back", trend_basis(config.degree, past))
-            self.register_buffer("basis_fore", trend_basis(config.degree, future))
+            if config.trend_time not in ("backcast", "day"):
+                raise ValueError(f"Unknown trend_time {config.trend_time}")
+            unit = float(L) if config.trend_time == "backcast" else 24.0
+            self.register_buffer("basis_back", trend_basis(config.degree, past, unit))
+            self.register_buffer("basis_fore", trend_basis(config.degree, future, unit))
             size = config.degree + 1
         elif kind == "seasonality":
             self.register_buffer("basis_back", seasonality_basis(config.harmonics, past))
