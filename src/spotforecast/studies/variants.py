@@ -22,14 +22,14 @@ split, one fit on the days before the validation year (C3).
 
 The decision. A point variant replaces the current choice (at first the reference) only if it passes the rule of the
 study against it: at least `min_gain` lower MAE, lower in at least `min_better_quarters` quarters and, with
-`every_seed`, with every one of its seeds below the MAE of the choice (the rule of a model change: 0.5 EUR/MWh with
-every seed; of an input group: 0.1 EUR/MWh in 3 of 4 quarters; a variant can carry its own rule, e.g. a transformation
-of the price the rule of B). The variants come in the order of the config, the
-cheaper first, so the cheaper one wins a tie. Probabilistic variants are decided the same way by the CRPS, with
-Diebold-Mariano on the daily CRPS (the first one is the first choice); their median is reported with the metrics of a point forecast. The spike criterion is
-flagged for every variant: more false alarms, or an extreme MAE more than 1 EUR/MWh higher. With `screen = true` every
-variant is judged against the first of its kind instead (one change each against the reference); the variants that pass
-are combined in a second round.
+`every_seed`, with every one of its seeds below the average single seed of the choice, like with like (the rule of a
+model change: 0.5 EUR/MWh with every seed; of an input group: 0.1 EUR/MWh in 3 of 4 quarters; a variant can carry its
+own rule, e.g. a transformation of the price the rule of B). The variants come in the order of the config, the cheaper
+first, so the cheaper one wins a tie. Probabilistic variants are decided the same way by the CRPS, with Diebold-Mariano
+on the daily CRPS (the first one is the first choice); their median is reported with the metrics of a point forecast.
+The spike criterion is flagged for every variant: more false alarms, or an extreme MAE more than 1 EUR/MWh higher.
+With `screen = true` every variant is judged against the first of its kind instead (one change each against the
+reference); the variants that pass are combined in a second round.
 
     python scripts/model_variants.py --study lear_variants_v4      # C2
     python scripts/model_variants.py --study lgbm_variants_v4      # C1
@@ -188,15 +188,18 @@ class Study:
                **{f"{measure} {_q}": _v for _q, _v in quarters.items()},
                "seed MAE": "" if seed_mae is None else " ".join(f"{_m:.2f}" for _m in seed_mae), "against": against}
         if reference is not None:
-            ref_table, _ = reference
+            ref_table, ref_seed_mae = reference
             if not (ref_table[["day", "hour"]].to_numpy() == table[["day", "hour"]].to_numpy()).all():
                 raise ValueError(f"{variant['name']} and {against} do not forecast the same hours")
             ref_values, ref_quarters = metrics(ref_table), quarterly(ref_table, measure)
             gain = ref_values[measure] - values[measure]
             better = int(sum(ref_quarters[_q] - quarters[_q] > 0 for _q in quarters.index))
             rule = {_k: variant.get(_k, self.study.get(_k)) for _k in ("min_gain", "min_better_quarters", "every_seed")}
+            # like with like: every seed of the variant against the average single seed of the choice (the mean
+            # forecast of several seeds of a network is much better than one of them; decided 2026-12-23)
+            single = float(np.mean(ref_seed_mae)) if ref_seed_mae else ref_values["MAE"]
             seeds_ok = (kind != "point" or not rule["every_seed"] or seed_mae is None
-                        or all(_m < ref_values["MAE"] for _m in seed_mae))
+                        or all(_m < single for _m in seed_mae))
             if kind == "point":
                 dm_p = compare(ref_table.assign(candidate=table["pred"].to_numpy()), "candidate", "pred")["DM p"]
             else:  # on the daily mean CRPS

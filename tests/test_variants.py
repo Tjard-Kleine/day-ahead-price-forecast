@@ -158,3 +158,20 @@ def test_the_fixed_split_is_one_period():
     from spotforecast.backtest import periods
     start, end = pd.Timestamp("2024-04-01"), pd.Timestamp("2025-04-01")
     assert periods(start, end, "none") == [(start, end)]
+
+
+def test_every_seed_is_compared_with_the_average_single_seed_of_the_choice(tmp_path):
+    days = pd.date_range("2024-04-01", "2025-03-31", freq="D")
+    rng = np.random.default_rng(1)
+    actual = rng.normal(100, 30, (len(days), 24))
+    make = lambda size: pd.DataFrame({"day": np.repeat(days, 24), "hour": np.tile(np.arange(24), len(days)),
+                                      "actual": actual.reshape(-1), "naive": actual.reshape(-1) + 30,
+                                      "pred": (actual + rng.choice([-size, size], actual.shape)).reshape(-1)})
+    study = Study.__new__(Study)
+    study.study, study.rows = {"min_gain": 0.5, "min_better_quarters": 0, "every_seed": True}, []
+    study.results_path = tmp_path / "study.csv"
+    # a network: the mean forecast of the reference (12.0) is much better than its single seeds (12.9 on average);
+    # the seeds of the variant (12.3, 12.4) are better than those, though not better than the mean forecast
+    row = study.record({"name": "b"}, "point", make(11.0), [12.3, 12.4], "a", (make(12.0), [12.8, 13.0]))
+    assert row["passes"]
+    assert not study.record({"name": "b"}, "point", make(11.0), [12.3, 13.1], "a", (make(12.0), [12.8, 13.0]))["passes"]

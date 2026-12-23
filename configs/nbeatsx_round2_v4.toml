@@ -1,0 +1,52 @@
+# C3 of phase 4 (ROADMAP.md, section "Model v4"), the second round for NBEATSx on the fixed split: the variants that passed
+# the corrected screen (configs/nbeatsx_screen_v4.toml, with the rule of every seed like with like) are combined and
+# confirmed with 5 seeds, each step against the choice before it. The window average passed by the rule of B, the lower
+# learning rate and the random early-stopping days by the rule of a model change.
+#     python scripts/model_variants.py --study nbeatsx_round2_v4   # on a GPU, about 20 to 30 minutes
+
+config = "nbeatsx_c3"
+seeds = [1, 2, 3, 4, 5]
+interval = "none"
+
+# a change of the model: at least 0.5 EUR/MWh better (the CRPS for the probabilistic outputs), every seed better than
+# the average single seed of the choice
+min_gain = 0.5
+min_better_quarters = 0
+every_seed = true
+
+# --- point outputs
+
+# the reference of the screen (early stopping on the last 56 training days, learning rate 1e-3)
+[[variants]]
+name = "point"
+model = "nbeatsx"
+
+# the window average of B3: the mean of the models on the last 365, 730 and 1461 training days and on all of them, by
+# the rule of B (it is a shared choice of stage B)
+[[variants]]
+name = "windows"
+model = "nbeatsx"
+weighting = {kind = "windows", windows = [365, 730, 1461]}
+min_gain = 0.1
+min_better_quarters = 3
+every_seed = false
+
+# the combination: the window average with the learning rate 3e-4 and 56 random early-stopping days
+[[variants]]
+name = "combined"
+model = "nbeatsx"
+weighting = {kind = "windows", windows = [365, 730, 1461]}
+nbeatsx = {lr = 3e-4, val_mode = "random"}
+
+# --- probabilistic outputs: the same training for the 23 quantiles (their early stopping chose step 200 to 300)
+
+[[variants]]
+name = "quantiles"
+model = "nbeatsx"
+nbeatsx = {output = "quantiles"}
+
+[[variants]]
+name = "quantiles_combined"
+model = "nbeatsx"
+weighting = {kind = "windows", windows = [365, 730, 1461]}
+nbeatsx = {output = "quantiles", lr = 3e-4, val_mode = "random"}
