@@ -9,11 +9,10 @@ day D and the future covariates (days, 24, targets). predict returns the point f
 
 The forecasts are saved per period in logs/backtest/<name>/, so an interrupted run continues where it stopped.
 
-    python -m spotforecast.backtest --config lgbm_v3 --interval month                   # LightGBM, 3 seeds
-    python -m spotforecast.backtest --model lear --config lear_benchmark --interval day  # LEAR as in the benchmark
-    python -m spotforecast.backtest --model nbeatsx --config lear_benchmark --interval month --output quantiles
+    python scripts/backtest.py --config lgbm_b1 --interval month                   # LightGBM, 3 seeds
+    python scripts/backtest.py --model lear --config lear_benchmark --interval day  # LEAR as in the benchmark
+    python scripts/backtest.py --model nbeatsx --config lear_benchmark --interval month --output quantiles
 """
-import argparse
 import contextlib
 import io
 from dataclasses import dataclass
@@ -22,34 +21,40 @@ from typing import Callable, Optional
 
 import numpy as np
 import pandas as pd
-import torch
+from scipy.stats import norm
 
-from spotforecast.config import PROJECT_ROOT, load_config, load_data_config
+from spotforecast.config import PROJECT_ROOT, load_data_config
 from spotforecast.data.dataset import data_paths, load_preprocessed_data
 from spotforecast.data.features import add_derived_features_, with_derived_features
-from spotforecast.evaluate import diebold_mariano
 from spotforecast.models.baselines import fit_lgbm, predict_lgbm
-from spotforecast.models.lear import lear
-from spotforecast.models.nbeatsx import NBeatsXConfig, NBeatsXModel
 
 OUTPUT_DIR = PROJECT_ROOT / "logs" / "backtest"
 # pandas frequencies of the retraining: the first of a month, every Monday, every day
 INTERVALS = {"month": "MS", "week": "W-MON", "day": "D"}
 # the extreme prices of the second criterion of the rules, EUR/MWh
 SPIKE, NEGATIVE = 250.0, 0.0
+# the quantile levels of every probabilistic member of v4 (stage C), the same for all, so that they can be combined per
+# level (D1): every 5 % from 0.05 to 0.95, and 0.01, 0.025, 0.975 and 0.99 for the tails, where the extreme prices lie
+# (about 1 % of the hours are above SPIKE)
+QUANTILES = (0.01, 0.025, *[round(0.05 * _k, 2) for _k in range(1, 20)], 0.975, 0.99)
 
 
 @dataclass
 class DayData:
-    """The windows of every forecast day; days are the local dates of day D."""
+    """The windows of every forecast day; days are the local dates of day D. price is the hourly price of every row of
+    the data and starts the row of the first hour of each day D (X holds the rows before it, Y the 24 rows from it on):
+    what a transformation of the price that needs the whole series takes (spotforecast.studies.transforms)."""
     X: np.ndarray
     Y: np.ndarray
     days: pd.DatetimeIndex
     features: list[str]
     targets: list[str]
+    price: Optional[np.ndarray] = None
+    starts: Optional[np.ndarray] = None
 
     def select(self, mask: np.ndarray) -> "DayData":
-        return DayData(self.X[mask], self.Y[mask], self.days[mask], self.features, self.targets)
+        return DayData(self.X[mask], self.Y[mask], self.days[mask], self.features, self.targets, self.price,
+                       None if self.starts is None else self.starts[mask])
 
 
 def day_data(df: pd.DataFrame, features: list[str], targets: list[str], window: int, datetime_col: str="Date",
@@ -72,7 +77,7 @@ def day_data(df: pd.DataFrame, features: list[str], targets: list[str], window: 
     T = df[targets].to_numpy(dtype=np.float32)
     X = np.stack([F[_s - window:_s] for _s in starts])
     Y = np.stack([T[_s:_s + horizon] for _s in starts])
-    return DayData(X, Y, day[starts], features, targets)
+    return DayData(X, Y, day[starts], features, targets, df["Spot"].to_numpy(dtype=np.float64), starts)
 
 
 def load_days(config: dict, end: Optional[str]=None) -> DayData:
@@ -90,7 +95,10 @@ def load_days(config: dict, end: Optional[str]=None) -> DayData:
 
 
 def periods(start: pd.Timestamp, end: pd.Timestamp, interval: str) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
-    """The periods [s, e) from start to end; the model is retrained at the start of each. A week starts on Monday."""
+    """The periods [s, e) from start to end; the model is retrained at the start of each. A week starts on Monday;
+    "none" is one period, the fixed split (fitted once on the days before start)."""
+    if interval == "none":
+        return [(start, end)]
     starts = sorted({start} | set(pd.date_range(start, end, freq=INTERVALS[interval], inclusive="left")))
     bounds = [_s for _s in starts if _s < end] + [end]
     return list(zip(bounds[:-1], bounds[1:]))
@@ -114,11 +122,12 @@ def seasonal_naive(data: DayData) -> np.ndarray:
 
 def walk_forward(data: DayData, start: str, end: str, interval: str, fit: Callable, predict: Callable,
                  weights: Optional[Callable]=None, exclude_days=(), quantiles: Optional[list[float]]=None,
-                 cache: Optional[Path]=None, log: Callable=print) -> pd.DataFrame:
+                 cache: Optional[Path]=None, log: Callable=print, decomposition=None) -> pd.DataFrame:
     """One row per hour of the days from start to end with the actual price, the seasonal naive forecast and the
     forecast ("pred", and "q<level>" for quantile forecasts, then "pred" is the median). For every period the model is
     fitted on all days before it (without the exclude_days) and forecasts the days of the period. weights(days, now)
-    gives the weights of the training days."""
+    gives the weights of the training days. A decomposition (spotforecast.studies.transforms.SeasonalComponent) gives the
+    model the price without its long-term component and adds the component of day D back to the forecast."""
     excluded = data.days.isin(pd.to_datetime(list(exclude_days)))
     frames = []
     for period_start, period_end in periods(pd.Timestamp(start), pd.Timestamp(end), interval):
@@ -131,8 +140,14 @@ def walk_forward(data: DayData, start: str, end: str, interval: str, fit: Callab
         else:
             train = (data.days < period_start) & ~excluded
             w = None if weights is None else weights(data.days[train], period_start)
-            model = fit(data.X[train], data.Y[train], w)
-            pred = np.asarray(predict(model, data.X[test], data.Y[test]), dtype=np.float32)
+            if decomposition is None:
+                model = fit(data.X[train], data.Y[train], w)
+                pred = np.asarray(predict(model, data.X[test], data.Y[test]), dtype=np.float32)
+            else:
+                model = fit(*decomposition.training(data, train, test), w)
+                X_test, Y_test, level = decomposition.forecast_days(data, test)
+                pred = np.asarray(predict(model, X_test, Y_test))
+                pred = (pred + level.reshape(level.shape + (1,) * (pred.ndim - 2))).astype(np.float32)
             if path is not None:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 np.savez(path, pred=pred)
@@ -169,12 +184,28 @@ def quantile_columns(table: pd.DataFrame) -> dict[float, str]:
     return {float(_c[1:]): _c for _c in table if _c.startswith("q") and _c[1:].replace(".", "").isdigit()}
 
 
+def level_weights(levels: list[float]) -> np.ndarray:
+    """The share of [0, 1] that each level stands for: from the midpoint to the level below to the midpoint to the
+    level above, from 0 for the lowest and to 1 for the highest. The weights of the CRPS integral on a grid that is not
+    evenly spaced; for a symmetric grid their mean level is 0.5."""
+    levels = np.sort(np.asarray(levels, dtype=np.float64))
+    bounds = np.r_[0.0, (levels[1:] + levels[:-1]) / 2, 1.0]
+    return np.diff(bounds)
+
+
+def crps_hourly(table: pd.DataFrame) -> np.ndarray:
+    """The CRPS of every row (hour) of the table, approximated by the quantile forecasts, CRPS = 2 * integral of the
+    pinball loss over the levels: twice the pinball losses of the levels weighted by level_weights. For a point
+    forecast (all quantiles equal) on a symmetric grid it is the absolute error."""
+    columns = dict(sorted(quantile_columns(table).items()))
+    weights = level_weights(list(columns))
+    y = table["actual"].to_numpy()
+    return 2 * sum(_w * pinball(table[_c].to_numpy(), y, _l) for _w, (_l, _c) in zip(weights, columns.items()))
+
+
 def crps(table: pd.DataFrame) -> float:
-    """The CRPS approximated by the quantile forecasts on an evenly spaced grid of levels: twice the mean pinball loss
-    over the levels."""
-    columns = quantile_columns(table)
-    losses = [pinball(table[_c].to_numpy(), table["actual"].to_numpy(), _l) for _l, _c in columns.items()]
-    return float(2 * np.mean(losses))
+    """The CRPS of the table, the mean of crps_hourly."""
+    return float(crps_hourly(table).mean())
 
 
 def brier(probability: np.ndarray, event: np.ndarray) -> float:
@@ -216,6 +247,10 @@ def metrics(table: pd.DataFrame, column: str="pred") -> dict:
         for level in (min(levels), max(levels)):
             result[f"pinball {level:g}"] = float(pinball(table[levels[level]].to_numpy(),
                                                          table["actual"].to_numpy(), level).mean())
+        # the calibration: the share of the prices below a level should be the level; the central 90 % interval
+        for level in (0.05, 0.95):
+            if level in levels:
+                result[f"below q{level:g}"] = float((table["actual"] < table[levels[level]]).mean())
     return result
 
 
@@ -224,6 +259,22 @@ def by_period(table: pd.DataFrame, column: str="pred", freq: str="Q") -> pd.Data
     error = table[column] - table["actual"]
     period = pd.to_datetime(table["day"]).dt.to_period(freq).astype(str)
     return pd.DataFrame({"MAE": error.abs().groupby(period).mean(), "bias": error.groupby(period).mean()})
+
+
+def diebold_mariano(pred_a: np.ndarray, pred_b: np.ndarray, y: np.ndarray) -> tuple[float, float]:
+    """Diebold-Mariano test on the daily mean absolute errors of two forecasts of shape (days, hours), the variant for
+    day-ahead prices of Lago et al. (2021): with d_t the difference of the daily MAE of a and b, the statistic
+    mean(d) / sqrt(var(d) / n) is asymptotically standard normal. Returns it and the one-sided p-value of "a is more
+    accurate than b"; a negative statistic means a has the smaller errors."""
+    return diebold_mariano_losses(np.abs(pred_a - y), np.abs(pred_b - y))
+
+
+def diebold_mariano_losses(loss_a: np.ndarray, loss_b: np.ndarray) -> tuple[float, float]:
+    """The Diebold-Mariano test of diebold_mariano on any losses of shape (days, hours), e.g. the CRPS of every hour
+    for quantile forecasts: d_t is the difference of the daily mean losses."""
+    loss_diff = loss_a.mean(axis=1) - loss_b.mean(axis=1)
+    statistic = loss_diff.mean() / np.sqrt(loss_diff.var(ddof=1) / len(loss_diff))
+    return float(statistic), float(norm.cdf(statistic))
 
 
 def compare(table: pd.DataFrame, candidate: str, reference: str, threshold: float=0.1) -> dict:
@@ -247,54 +298,16 @@ def lightgbm(params: dict, seed: int) -> tuple[Callable, Callable]:
     return fit, predict_lgbm
 
 
-def main():
-    parser = argparse.ArgumentParser(description="A model retrained every month, week or day on the validation year, "
-                                                 "with the metrics of phase 4.")
-    parser.add_argument("--model", default="lgbm", choices=["lgbm", "lear", "nbeatsx"])
-    parser.add_argument("--output", default="point", choices=["point", "quantiles", "jsu"], help="NBEATSx only")
-    parser.add_argument("--warm-start", action="store_true", help="NBEATSx: continue the model of the last refit")
-    parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu", help="NBEATSx only")
-    parser.add_argument("--config", default="lgbm_v3")
-    parser.add_argument("--interval", default="month", choices=list(INTERVALS))
-    parser.add_argument("--memory", type=float, help="recency weights with this effective memory in years")
-    parser.add_argument("--seeds", type=int, nargs="+", help="default: the seeds of the config")
-    args = parser.parse_args()
 
-    config = load_config(args.config)
-    data_config = load_data_config(config)
-    start = data_config["preprocessing"]["valid_cutoff_datetime"][:10]
-    end = data_config["preprocessing"]["test_cutoff_datetime"][:10]
-    print(f"Loading the data of {args.config}...", flush=True)
-    data = load_days(config, end)
-    weights = None if args.memory is None else (lambda days, now: recency_weights(days, now, args.memory))
-    name = f"{args.model}_{args.config}_{args.interval}" + ("" if args.memory is None else f"_memory{args.memory:g}")
-    if args.model == "nbeatsx":
-        name += f"_{args.output}" + ("_warm" if args.warm_start else "")
-    tables, quantiles = [], None
-    for seed in [0] if args.model == "lear" else (args.seeds or config.get("seeds", [1])):
-        print(f"{args.model}, seed {seed}:", flush=True)
-        if args.model == "lgbm":
-            fit, predict = lightgbm(config.get("params", {}), seed)
-        elif args.model == "lear":
-            fit, predict = lear(data.features, data.targets)
-        else:
-            model = NBeatsXModel(data.features, data.targets,
-                                 NBeatsXConfig(backcast=min(168, config["forecast_history"]), output=args.output,
-                                               seed=seed, device=args.device, **config.get("nbeatsx", {})),
-                                 warm_start=args.warm_start)
-            fit, predict, quantiles = model.fit, model.predict, model.quantiles
-        tables.append(walk_forward(data, start, end, args.interval, fit, predict, weights,
-                                   config.get("exclude_days", []), quantiles=quantiles,
-                                   cache=OUTPUT_DIR / name / f"seed{seed}", log=lambda line: print(line, flush=True)))
-    table = tables[0].copy()
-    forecast_columns = ["pred"] + [_c for _c in table if _c.startswith("q") and _c[1:].replace(".", "").isdigit()]
-    for column in forecast_columns:
-        table[column] = np.mean([_t[column] for _t in tables], axis=0)
-    table.to_csv(OUTPUT_DIR / f"{name}.csv", index=False)
-    print(f"\n{name}, validation year {start} to {end}" + (f", mean of {len(tables)} seeds:" if args.model != "lear" else ":"))
-    print(pd.Series(metrics(table)).round(3).to_string())
-    print(by_period(table).round(2).to_string())
+def lightgbm_quantiles(params: dict, seed: int, levels: list[float]) -> tuple[Callable, Callable]:
+    """fit and predict of one LightGBM per quantile level, each trained on the pinball loss of its level (objective
+    "quantile"); predict returns (days, 24, levels), sorted along the levels so that the quantiles do not cross
+    (rearrangement, Chernozhukov, Fernandez-Val and Galichon 2010)."""
+    def fit(X, Y, w):
+        return [fit_lgbm(X, Y, seed, sample_weight=w, **{**params, "objective": "quantile", "alpha": _l})
+                for _l in levels]
 
+    def predict(models, X, Y):
+        return np.sort(np.stack([predict_lgbm(_m, X, Y) for _m in models], axis=-1), axis=-1)
 
-if __name__ == "__main__":
-    main()
+    return fit, predict

@@ -14,12 +14,15 @@ The blocks are chained doubly residually: block b + 1 sees the history minus the
 is the sum of the forecasts of all blocks; each stack can be read as the part of the forecast that trend, daily
 profile and covariates explain.
 
-Outputs: a point forecast (loss "mae", "mse" or "huber"), several quantiles (pinball loss) or the parameters of a
-Johnson SU distribution (negative log-likelihood); the forecasts of the quantile levels are returned, the median is the
-point forecast. The prices and covariates are normalized by their median and MAD on the training days, optionally
-followed by asinh (the "invariant" transformation of LEAR). Training: Adam, the learning rate halved three times,
-early stopping on the last days of the training data, which are then not trained on (no early stopping on evaluated
-days, ROADMAP.md rules), optional weights of the training days and a warm start from the model of the last refit.
+Outputs: a point forecast (loss "mae", "mse" or "huber"), several quantiles (the mean pinball loss of the levels, or
+the CRPS on their grid, each level weighted by the share of [0, 1] it stands for) or the parameters of a Johnson SU
+distribution (negative log-likelihood); the forecasts of the quantile levels are returned, the median is the point
+forecast. The prices and covariates are normalized by their median and MAD on the training days, optionally followed
+by asinh (the "invariant" transformation of LEAR); with the anchor, the mean price of day D-1 is subtracted from the
+history and the target and added back to the forecast. Training: Adam, the learning rate halved three times, early
+stopping on days of the training data (the last ones or random ones), which are then not trained on (no early stopping
+on evaluated days, ROADMAP.md rules), optional weights of the training days and a warm start from the model of the
+last refit.
 """
 import copy
 import math
@@ -31,10 +34,10 @@ import numpy as np
 import torch
 import torch.nn as nn
 
+from spotforecast.backtest import QUANTILES, level_weights  # the levels shared by all members of v4
 from spotforecast.data.features import CALENDAR_FEATURES
 
 MAD_TO_STD = 1.4826
-QUANTILES = (0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95)
 
 
 @dataclass
@@ -49,9 +52,10 @@ class NBeatsXConfig:
     degree: int = 2
     harmonics: int = 11
     output: str = "point"  # "point", "quantiles" or "jsu"
-    loss: str = "mae"  # of the point output: "mae", "mse" or "huber"
+    loss: str = "mae"  # of the point output: "mae", "mse" or "huber"; of the quantiles: "pinball" or "crps"
     quantiles: tuple = QUANTILES
     scaling: str = "median"  # "median" (median and MAD) or "asinh" (the same, then asinh)
+    anchor: bool = False  # the mean price of day D-1 subtracted from history and target and added back
     lr: float = 1e-3
     lr_halvings: int = 3
     batch_size: int = 128
@@ -59,6 +63,7 @@ class NBeatsXConfig:
     eval_every: int = 100
     patience: int = 10  # evaluations without improvement
     val_days: int = 56
+    val_mode: str = "last"  # the early-stopping days: the last val_days training days, or "random" ones
     warm_steps: int = 500  # steps of a warm start
     seed: int = 1
     device: str = "cpu"
@@ -115,9 +120,15 @@ class Inputs:
         self.exogenous = Scaler(Y[:, :, cols.exogenous_future], asinh) if cols.exogenous_future else None
         self.static = Scaler(X[:, -1, cols.static], asinh) if cols.static else None
 
+    def level(self, X: np.ndarray) -> np.ndarray:
+        """The anchor (n, 1) in normalized prices: the mean of day D-1 with config.anchor, else 0."""
+        if not self.config.anchor:
+            return np.zeros((len(X), 1))
+        return self.price.transform(X[:, -24:, 0]).mean(axis=1, keepdims=True)
+
     def __call__(self, X: np.ndarray, Y: np.ndarray) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         L, n = self.config.backcast, len(X)
-        history = self.price.transform(X[:, -L:, 0])
+        history = self.price.transform(X[:, -L:, 0]) - self.level(X)
         exogenous = np.zeros((n, len(self.cols.exogenous_future), L + self.config.horizon), dtype=np.float32)
         for k, (j_future, j_past) in enumerate(zip(self.cols.exogenous_future, self.cols.exogenous_past)):
             if j_past is not None:
@@ -243,7 +254,13 @@ def loss_per_hour(output: torch.Tensor, y: torch.Tensor, config: NBeatsXConfig) 
     if config.output == "quantiles":
         levels = torch.tensor(config.quantiles, device=output.device)[None, :, None]
         diff = y[:, None, :] - output
-        return torch.maximum(levels * diff, (levels - 1) * diff).mean(dim=1)
+        pinball = torch.maximum(levels * diff, (levels - 1) * diff)
+        if config.loss != "crps":  # the mean pinball loss of the levels
+            return pinball.mean(dim=1)
+        # the CRPS on the grid of levels: every level weighted by the share of [0, 1] it stands for (the weights sum
+        # to 1, so the scale is that of the mean pinball loss; the CRPS is twice this sum)
+        weights = torch.tensor(level_weights(list(config.quantiles)), dtype=output.dtype, device=output.device)
+        return (pinball * weights[None, :, None]).sum(dim=1)
     return jsu_nll(output, y)
 
 
@@ -271,16 +288,24 @@ class Fitted:
 
 def train(X: np.ndarray, Y: np.ndarray, weights: Optional[np.ndarray], config: NBeatsXConfig, inputs: Inputs,
           start: Optional[Fitted]=None) -> Fitted:
-    """Trains on the training days without the last config.val_days, which decide the early stopping. With start,
-    continues from its weights for config.warm_steps steps at the last learning rate (warm start); a warm start keeps
-    the normalization of start, so pass start.inputs as inputs."""
+    """Trains on the training days without config.val_days of them (the last ones, or with config.val_mode "random"
+    days drawn with the seed), which decide the early stopping. With start, continues from its weights for
+    config.warm_steps steps at the last learning rate (warm start); a warm start keeps the normalization of start, so
+    pass start.inputs as inputs."""
     began = time.monotonic()
     torch.manual_seed(config.seed)
     rng = np.random.default_rng(config.seed)
     n_val = min(config.val_days, len(X) // 5) if config.val_days else 0
-    train_idx, val_idx = np.arange(len(X) - n_val), np.arange(len(X) - n_val, len(X))
+    if config.val_mode == "random":
+        val_idx = np.sort(rng.choice(len(X), size=n_val, replace=False))
+        train_idx = np.setdiff1d(np.arange(len(X)), val_idx)
+    elif config.val_mode == "last":
+        train_idx, val_idx = np.arange(len(X) - n_val), np.arange(len(X) - n_val, len(X))
+    else:
+        raise ValueError(f"Unknown val_mode {config.val_mode}")
     tensors = inputs(X, Y)
-    target = torch.as_tensor(inputs.price.transform(Y[:, :, 0]).astype(np.float32), device=config.device)
+    target = torch.as_tensor((inputs.price.transform(Y[:, :, 0]) - inputs.level(X)).astype(np.float32),
+                             device=config.device)
     w = torch.as_tensor(np.ones(len(X)) if weights is None else weights / weights[train_idx].mean(),
                         dtype=torch.float32, device=config.device)
 
@@ -354,56 +379,9 @@ class NBeatsXModel:
         with torch.no_grad():
             output = fitted.network(*fitted.inputs(X, Y))
             levels = forecast_levels(output, fitted.config).cpu().numpy()
-        return fitted.inputs.price.inverse(levels)
+        anchor = fitted.inputs.level(X)
+        return fitted.inputs.price.inverse(levels + (anchor if levels.ndim == 2 else anchor[..., None]))
 
     @property
     def quantiles(self) -> Optional[list[float]]:
         return None if self.config.output == "point" else list(self.config.quantiles)
-
-
-def main():
-    """The time of one complete fit (ROADMAP.md, A6), which sets the budget of the NBEATSx runs: trained on the days
-    before the validation year, evaluated on its first month. On Colab with a GPU:
-
-        python -m spotforecast.models.nbeatsx --config lgbm_v3
-    """
-    import argparse
-
-    import pandas as pd
-
-    from spotforecast.backtest import load_days
-    from spotforecast.config import load_config, load_data_config
-
-    parser = argparse.ArgumentParser(description=main.__doc__.split("\n\n")[0])
-    parser.add_argument("--config", default="lgbm_v3", help="the inputs; the NBEATSx settings are the defaults")
-    parser.add_argument("--output", default="point", choices=["point", "quantiles", "jsu"])
-    parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
-    parser.add_argument("--steps", type=int, help="at most this many steps, default: NBeatsXConfig.max_steps")
-    args = parser.parse_args()
-
-    config = load_config(args.config)
-    start = pd.Timestamp(load_data_config(config)["preprocessing"]["valid_cutoff_datetime"][:10])
-    data = load_days(config, str((start + pd.DateOffset(months=1)).date()))
-    train_days, test_days = data.days < start, data.days >= start
-    settings = {"max_steps": args.steps} if args.steps else {}
-    model = NBeatsXModel(data.features, data.targets,
-                         NBeatsXConfig(backcast=min(168, config["forecast_history"]), output=args.output,
-                                       device=args.device, **settings))
-    device = torch.cuda.get_device_name(0) if args.device.startswith("cuda") else f"CPU, {torch.get_num_threads()} threads"
-    print(f"NBEATSx ({args.output}) on {args.config}: {train_days.sum()} training days, {device}", flush=True)
-    fitted = model.fit(data.X[train_days], data.Y[train_days])
-    steps_run = fitted.history[-1][0]
-    predicted = np.asarray(model.predict(fitted, data.X[test_days], data.Y[test_days]))
-    point = predicted if predicted.ndim == 2 else predicted[:, :, list(model.quantiles).index(0.5)]
-    mae = float(np.abs(point - data.Y[test_days][:, :, 0]).mean())
-    parameters = sum(_p.numel() for _p in fitted.network.parameters())
-    print(f"{parameters / 1e6:.2f} M parameters; {steps_run} steps run (best step {fitted.steps}, early stopping "
-          f"after {model.config.patience} evaluations without progress); {fitted.seconds:.0f} s for the fit, "
-          f"{1000 * fitted.seconds / steps_run:.1f} ms per step (with the evaluations); MAE {mae:.2f} EUR/MWh on "
-          f"{test_days.sum()} days from {start.date()}", flush=True)
-    for interval, refits in [("month", 12), ("week", 52), ("day", 365)]:
-        print(f"  one year with a refit every {interval}: {refits * fitted.seconds / 3600:.1f} h per seed", flush=True)
-
-
-if __name__ == "__main__":
-    main()

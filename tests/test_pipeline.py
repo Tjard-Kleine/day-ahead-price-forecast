@@ -14,10 +14,11 @@ import pytest
 
 from spotforecast.config import PROJECT_ROOT, load_config
 from spotforecast.data.dataset import EnergyDataset, fit_trimmed_scaler, load_datasets
-from spotforecast.data.features import add_columns_, get_calendar_features, source_columns, with_derived_features
+from spotforecast.data.features import (NEIGHBOUR_FORECASTS, add_columns_, get_calendar_features, neighbours_residual_load,
+                                        source_columns, with_derived_features)
 from spotforecast.data.fuel import FUEL_PRICES, check_coverage, hourly
 from spotforecast.data.smard import EARLY_PRICES, MEASURED, NEIGHBOUR_PRICES, cache_is_final
-from spotforecast.evaluate import diebold_mariano
+from spotforecast.backtest import diebold_mariano
 
 
 def test_window_history_ends_right_before_its_targets():
@@ -77,16 +78,16 @@ def test_only_the_swiss_price_of_day_d_is_known_at_noon():
     assert AUCTION_OF_DAY_D == set(NEIGHBOUR_PRICES) - {"price CH"}
 
 
-@pytest.mark.parametrize("name", ["lstm_v2", "lgbm_v2", "lstm_v3", "lgbm_v3", "lear_benchmark"])
-def test_v2_uses_only_what_is_known_at_noon_before_the_day(name):
+@pytest.mark.parametrize("name", ["lstm_v3", "lgbm_v3", "lear_benchmark", "lgbm_b1", "lear_b1"])
+def test_a_model_uses_only_what_is_known_at_noon_before_the_day(name):
     config = load_config(name)
     assert not MEASURED_OR_FUEL & set(config["features"]), "measured values must be shifted, e.g. <column>_lag12"
     assert not (MEASURED_OR_FUEL | AUCTION_OF_DAY_D) & set(config["targets"][1:]), \
         "no inputs of day D from the auction"
 
 
-@pytest.mark.parametrize("name", ["feature_selection_v2", "feature_selection_v3"])
-def test_v2_feature_groups_use_only_what_is_known_at_noon_before_the_day(name):
+@pytest.mark.parametrize("name", ["feature_selection_v4"])
+def test_the_feature_groups_use_only_what_is_known_at_noon_before_the_day(name):
     for group in load_config(name)["groups"].values():
         assert not MEASURED_OR_FUEL & set(group["features"])
         assert not (MEASURED_OR_FUEL | AUCTION_OF_DAY_D) & set(group["future"])
@@ -170,6 +171,13 @@ def test_the_data_of_v4_extends_v3_with_the_new_downloads():
     assert set(resolution) == set(config["preprocessing"]["aggregation_methods_map"])
 
 
+def test_the_residual_load_of_the_neighbours_sums_what_each_zone_offers():
+    columns = {f"{zone} forecast {kind}": [10.0 if kind == "load" else 1.0]
+               for zone, kinds in NEIGHBOUR_FORECASTS.items() for kind in kinds}
+    # NL, BE, CH and DK1: 10 - 2; CZ (no wind) and PL (no solar): 10 - 1
+    assert neighbours_residual_load(pd.DataFrame(columns)).iloc[0] == 4 * 8.0 + 2 * 9.0
+
+
 def test_source_columns_of_derived_features():
     assert source_columns(["Spot", "residual load", "natural gas_lag12", "saturday"]) == \
            ["Spot", "conso", "onshore wind", "offshore wind", "solar", "natural gas"]
@@ -183,14 +191,17 @@ def test_diebold_mariano_prefers_the_smaller_errors():
     assert statistic < 0 and p_value < 0.01
 
 
-needs_data = pytest.mark.skipif(not (PROJECT_ROOT / load_config("data")["path"]).exists(),
-                                reason="the dataset is not in data/raw/")
+# the data of model v3: the SMARD data of the repository and the fuel prices (python scripts/download_data.py --config
+# data_v3)
+DATA = load_config("data_v3")
+needs_data = pytest.mark.skipif(not all((PROJECT_ROOT / _p).exists() for _p in DATA["path"]),
+                                reason="the data of model v3 is not in data/raw/")
 
 
 @pytest.fixture(scope="module")
 def splits():
     with contextlib.redirect_stdout(io.StringIO()):
-        return dict(zip(["train", "validation", "test"], load_datasets(load_config("lstm"), load_config("data"))))
+        return dict(zip(["train", "validation", "test"], load_datasets(load_config("lstm_v3"), DATA)))
 
 
 @needs_data
@@ -206,7 +217,7 @@ def test_every_window_ends_before_its_forecast_day(splits):
 
 @needs_data
 def test_splits_do_not_overlap(splits):
-    preprocessing = load_config("data")["preprocessing"]
+    preprocessing = DATA["preprocessing"]
     valid_cutoff = pd.Timestamp(preprocessing["valid_cutoff_datetime"]).tz_localize("Europe/Berlin")
     test_cutoff = pd.Timestamp(preprocessing["test_cutoff_datetime"]).tz_localize("Europe/Berlin")
     last_target = lambda ds: ds.dates[ds.usable_idxs + ds.window + ds.horizon - 1]
@@ -216,11 +227,11 @@ def test_splits_do_not_overlap(splits):
 
 @needs_data
 def test_excluded_days_are_no_training_targets():
-    config = dict(load_config("lstm"), exclude_days=["2024-06-26"])
+    config = dict(load_config("lstm_v3"), exclude_days=["2023-06-14"])
     with contextlib.redirect_stdout(io.StringIO()):
-        train_ds, _, _ = load_datasets(config, load_config("data"))
+        train_ds, _, _ = load_datasets(config, DATA)
     days = set(train_ds.forecast_starts().strftime("%Y-%m-%d"))
-    assert "2024-06-26" not in days and {"2024-06-25", "2024-06-27"} <= days
+    assert "2023-06-14" not in days and {"2023-06-13", "2023-06-15"} <= days
 
 
 @needs_data

@@ -1,0 +1,51 @@
+# B3 of phase 4 (ROADMAP.md, section "Model v4"): the weighting of the training days x the retraining interval, on
+# LightGBM with the inputs of B1 and the price level of B2 (configs/lgbm_b1.toml), in the walk-forward over the
+# validation year. Every cell with one seed, the finalists and the reference (no weighting, monthly) with three; a
+# finalist replaces the choice only with the rule of B, so the cheaper cell wins a tie.
+#     python scripts/retraining.py --study retraining_v4
+
+config = "lgbm_b1"
+
+# the cheaper first: the order decides ties
+intervals = ["month", "week", "day"]
+
+grid_seeds = [1]
+final_seeds = [1, 2, 3]
+finalists = 3
+
+min_gain = 0.1
+min_better_quarters = 3
+
+# the weightings of the training days, the cheaper (and simpler) first
+
+[[weightings]]
+name = "none"
+kind = "none"
+
+[[weightings]]
+name = "recency 1y"
+kind = "recency"
+memory_years = 1
+
+[[weightings]]
+name = "recency 2y"
+kind = "recency"
+memory_years = 2
+
+[[weightings]]
+name = "recency 4y"
+kind = "recency"
+memory_years = 4
+
+[[weightings]]
+# the 730 training days nearest to the first forecast day in gas price and forecast residual load
+name = "similar days"
+kind = "similar"
+neighbours = 730
+inputs = ["gas price_lag12", "forecast residual load"]
+
+[[weightings]]
+# the mean of models on the last 365, 730 and 1461 training days and on all of them
+name = "window average"
+kind = "windows"
+windows = [365, 730, 1461]

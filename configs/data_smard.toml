@@ -1,4 +1,4 @@
-# The SMARD.de data of phase 2: hourly, October 2018 to the download date (python -m spotforecast.data.smard).
+# The SMARD.de data of phase 2: hourly, October 2018 to the download date (python scripts/download_data.py).
 # Every column is described in data/README.md. A model config uses this data with data = "data_smard"
 
 path = "data/raw/smard.parquet"

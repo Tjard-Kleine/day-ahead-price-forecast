@@ -1,0 +1,11 @@
+# LEAR of C2 of phase 4 (ROADMAP.md, section "Model v4"): the inputs of B1 (configs/lear_b1.toml) and, as history
+# features, the gas and CO2 price known at 12:00 on D-1. LEAR only uses them when a variant names them in
+# last_values (one input per day, their last known value), so without it the model is the one of lear_b1.
+#     python scripts/model_variants.py --study lear_variants_v4
+
+base = "lear_b1"
+model_name = "lear_c2"
+
+features = ["Spot", "forecast residual load", "AT forecast load", "AT forecast onshore wind", "AT forecast solar",
+            "margin", "forecast residual load ramp", "neighbours forecast residual load",
+            "gas price_lag12", "CO2 price_lag12"]

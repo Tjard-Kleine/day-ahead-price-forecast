@@ -1,5 +1,32 @@
 # Data
 
+## Getting the data
+
+Only the SMARD data of phases 2 and 3 (`raw/smard.parquet`) is in the repository. Everything else is downloaded by one
+script into `raw/`, by the file names that a data config lists in `path`:
+
+```bash
+python scripts/download_data.py                     # the files of configs/data_v4.toml (model v4) that are missing
+python scripts/download_data.py --config data_v3    # those of model v3: the fuel prices next to raw/smard.parquet
+python scripts/download_data.py --date 2027-02-01   # a new snapshot until that day, e.g. for live forecasts
+```
+
+| File | Source | Account |
+|---|---|---|
+| `smard_<date>.parquet` | SMARD.de | none |
+| `fuel_<date>.parquet` | Yahoo Finance (TTF gas), EEX (CO₂ auctions) | none |
+| `entsoe_<date>.parquet` | ENTSO-E API: forecasts of the neighbours, installed capacities | security token |
+| `entsoe-outages_<date>.parquet` | ENTSO-E File Library: outages as known at 12:00 on D-1 | user name and password |
+
+ENTSO-E needs a free account on the [Transparency Platform](https://transparency.entsoe.eu). Access to the API is
+requested by e-mail to the platform team, as its API guide describes; afterwards the security token is generated in
+the account settings. The script reads the token and the account from the environment
+variables `ENTSOE_API_KEY`, `ENTSOE_USERNAME` and `ENTSOE_PASSWORD`; if one is missing it asks for it, the token and the
+password without showing the input. The input is used only by that run and never saved or printed; pressing Enter
+without input skips the ENTSO-E files. Every download is cached in `raw/<source>/`, so an interrupted run continues
+where it stopped; the first download of the outages takes several hours (one large file per month since 2018). The
+fuel prices and the ENTSO-E data are for personal use only (see below), so they are never part of the repository.
+
 ## SMARD data (phase 2): `raw/smard.parquet`
 
 Hourly data of the German electricity market from [SMARD.de](https://www.smard.de), the market data platform of the
@@ -7,15 +34,14 @@ Bundesnetzagentur. The market data is licensed under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): it may be shared, combined and changed with the attribution
 **Bundesnetzagentur | SMARD.de** ([Datennutzung](https://www.smard.de/home/datennutzung)).
 
-```bash
-python -m spotforecast.data.smard      # October 2018 to today; a later run only fetches the new weeks
-```
+Downloaded by `python scripts/download_data.py` (`raw/smard_<date>.parquet`, from October 2018 to that day); a later
+download only fetches the new weeks.
 
 - **Rows:** one per hour, column `Date` in German local time (`Europe/Berlin`), the start of the hour, from 1 October
   2018 (the start of the bidding zone Germany/Luxembourg) to the last hour in which every column has a value.
 - **Units:** generation, load, forecasts and exchanges in MWh per hour, i.e. the mean power in MW; prices in EUR/MWh;
   capacities in MW.
-- **Pipeline:** `configs/data_smard.toml`; a model config uses it with `data = "data_smard"` (see `configs/lstm_v2.toml`).
+- **Pipeline:** `configs/data_smard.toml`, the base of the data configs `data_v3` and `data_v4`.
 
 ### Columns and what is known at the forecast time
 
@@ -71,9 +97,9 @@ definition, identical to its own series), the calendar (`saturday`, `sunday`, `h
 
 ## Fuel prices (phase 3): `raw/fuel.parquet`
 
-`python -m spotforecast.data.fuel` downloads daily fuel prices and writes them hourly, row by row like
+`python scripts/download_data.py --config data_v3` downloads daily fuel prices and writes them hourly, row by row like
 `raw/smard.parquet` (`configs/data_v3.toml` joins both files on `Date`). The file is **not part of the repository**: the
-terms of the sources do not clearly allow to redistribute the data, so everyone downloads it with the command. The raw
+terms of the sources do not clearly allow to redistribute the data, so everyone downloads it with the script. The raw
 downloads are kept in `raw/fuel/`.
 
 | Column | Meaning | Source | Known at 12:00 on D-1 |
@@ -99,11 +125,11 @@ downloads are kept in `raw/fuel/`.
 
 ## ENTSO-E data (phase 4): `raw/entsoe_<date>.parquet`
 
-`python -m spotforecast.data.entsoe --smard raw/smard_<date>.parquet --output raw/entsoe_<date>.parquet` downloads data
-of the [ENTSO-E Transparency Platform](https://transparency.entsoe.eu) and writes it hourly, row by row like the SMARD
-file it is given; `--parts forecasts capacities` or `--parts outages` limits it to a part (the outages of the download
-of 2026-12-21 are in their own file `raw/entsoe-outages_<date>.parquet`). The file and the download cache `raw/entsoe/cache/` are **not part of the repository**: the platform
-needs a personal account and its terms of reuse are not clear enough to redistribute the data.
+`python scripts/download_data.py` downloads data of the [ENTSO-E Transparency Platform](https://transparency.entsoe.eu)
+and writes it hourly, row by row like the SMARD file of the same data config: the forecasts and capacities into
+`raw/entsoe_<date>.parquet`, the outages into `raw/entsoe-outages_<date>.parquet`. The files and the download cache
+`raw/entsoe/cache/` are **not part of the repository**: the platform needs a personal account and its terms of reuse are
+not clear enough to redistribute the data.
 
 - **Access:** the forecasts and capacities come from the RESTful API with the security token of the account in the
   environment variable `ENTSOE_API_KEY`; the outages come from the File Library, which needs the user name and password
@@ -167,5 +193,5 @@ other, wind, solar.
 ## Course data (phase 1): `raw/energy_ger.parquet`
 
 The dataset of the university course that model v1 was trained and tested on (15-minute values, January 2023 to March
-2025, `configs/data.toml`). It is not part of the repository; its electricity columns come from SMARD, the weather
+2025, `configs/data.toml` in the tag `phase-3`). It is not part of the repository; its electricity columns come from SMARD, the weather
 columns `wind_mean` and `solar_mean` from an unknown source.

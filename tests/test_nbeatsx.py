@@ -4,6 +4,7 @@ import pytest
 import torch
 from scipy import stats
 
+from spotforecast.backtest import QUANTILES
 from spotforecast.models.nbeatsx import (NBeatsXConfig, NBeatsXModel, columns, jsu_nll, jsu_quantiles,
                                          seasonality_basis)
 
@@ -79,3 +80,44 @@ def test_a_warm_start_continues_the_last_model():
     first = model.fit(X[:60], Y[:60])
     second = model.fit(X[:70], Y[:70])
     assert second.inputs is first.inputs and second.steps > first.steps
+
+
+@pytest.mark.parametrize("settings", [{"anchor": True}, {"val_mode": "random"},
+                                      {"output": "quantiles", "loss": "crps"}])
+def test_the_variants_of_c3_do_not_use_the_price_of_day_d(settings):
+    X, Y = windows(60)
+    config = NBeatsXConfig(units=16, max_steps=20, eval_every=10, val_days=10, **settings)
+    model = NBeatsXModel(FEATURES, TARGETS, config)
+    fitted = model.fit(X[:50], Y[:50])
+    changed = Y[50:].copy()
+    changed[:, :, 0] += 1000.0
+    assert np.array_equal(model.predict(fitted, X[50:], Y[50:]), model.predict(fitted, X[50:], changed))
+
+
+def test_the_anchor_is_the_mean_of_day_d_minus_1_and_is_added_back():
+    X, Y = windows(60)
+    model = NBeatsXModel(FEATURES, TARGETS, NBeatsXConfig(units=16, max_steps=10, eval_every=10, val_days=10,
+                                                          anchor=True))
+    fitted = model.fit(X[:50], Y[:50])
+    level = fitted.inputs.level(X[50:])
+    assert np.allclose(level[:, 0], fitted.inputs.price.transform(X[50:, -24:, 0]).mean(axis=1))
+    with torch.no_grad():
+        output = fitted.network(*fitted.inputs(X[50:], Y[50:]))[:, 0].numpy()
+    assert np.allclose(model.predict(fitted, X[50:], Y[50:]), fitted.inputs.price.inverse(output + level), atol=1e-4)
+    without = NBeatsXModel(FEATURES, TARGETS, NBeatsXConfig(units=16, max_steps=10, eval_every=10, val_days=10))
+    assert not without.fit(X[:50], Y[:50]).inputs.level(X[50:]).any()
+
+
+def test_the_crps_loss_weights_every_level_by_its_share_of_the_unit_interval():
+    from spotforecast.backtest import level_weights, pinball
+    from spotforecast.models.nbeatsx import loss_per_hour
+    rng = np.random.default_rng(0)
+    config = NBeatsXConfig(output="quantiles", loss="crps")
+    output = torch.tensor(np.sort(rng.normal(0, 1, (4, len(QUANTILES), 24)), axis=1), dtype=torch.float32)
+    y = torch.tensor(rng.normal(0, 1, (4, 24)), dtype=torch.float32)
+    expected = sum(_w * pinball(output[:, _k].numpy(), y.numpy(), _l)
+                   for _k, (_w, _l) in enumerate(zip(level_weights(list(QUANTILES)), QUANTILES)))
+    assert np.allclose(loss_per_hour(output, y, config).numpy(), expected, atol=1e-6)
+    mean = loss_per_hour(output, y, NBeatsXConfig(output="quantiles")).numpy()
+    assert np.allclose(mean, np.mean([pinball(output[:, _k].numpy(), y.numpy(), _l)
+                                      for _k, _l in enumerate(QUANTILES)], axis=0), atol=1e-6)

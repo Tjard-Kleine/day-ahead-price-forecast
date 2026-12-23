@@ -1,0 +1,25 @@
+# The target transformation of model v4, step B2 (ROADMAP.md, section "Model v4"; src/spotforecast/transforms.py):
+# python scripts/transform_target.py --study target_transform_v4. Every model with the inputs of B1, retrained every
+# month in the walk-forward over the validation year (the interval every model can afford, as in B1), in four
+# variants: the price level; the asinh of the price normalized by median and MAD; the price minus its long-term
+# seasonal component, extrapolated into day D with a first forecast (Chęć, Uniejewski and Weron 2025); both together
+# (asinh of the remaining part, as in the study). LEAR's "level" normalizes inputs and target by median and MAD without
+# the asinh, so that only the asinh differs.
+
+interval = "month"
+# the windows of the moving average of the seasonal component, in days; the forecast is the mean over them (the study's
+# "-MA"); the single windows are reported, not chosen
+seasonal_days = [1, 7, 28, 56, 91]
+
+# a variant replaces the level of a model if it lowers the MAE by at least min_gain (EUR/MWh) and is better in at least
+# min_better_quarters of the four quarters (the rules of the shared decisions of B)
+min_gain = 0.1
+min_better_quarters = 3
+
+[models.lgbm]
+model = "lgbm"
+config = "lgbm_b1"
+
+[models.lear]
+model = "lear"
+config = "lear_b1"

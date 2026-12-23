@@ -1,0 +1,113 @@
+# C3 of phase 4 (ROADMAP.md, section "Model v4"): the training of NBEATSx on the fixed split, trained once on the days
+# until March 2024 (early stopping on days of the training data, never on the validation year) and evaluated on the
+# validation year. A screen: every variant changes one thing against the reference and is judged against it; the
+# variants that pass are combined in a second round, and only that combination is run in the walk-forward of C4.
+#     python scripts/model_variants.py --study nbeatsx_variants_v4   # on a GPU: about 10 to 30 seconds per fit
+
+config = "nbeatsx_c3"
+seeds = [1, 2, 3]
+interval = "none"
+screen = true
+
+# a change of the model: at least 0.5 EUR/MWh better (the CRPS for the probabilistic outputs), every seed better
+min_gain = 0.5
+min_better_quarters = 0
+every_seed = true
+
+# --- point outputs, judged by the MAE
+
+# the reference: the interpretable configuration of A6 (trend, daily profile, exogenous; one block each, 2 layers of
+# 512 units, a backcast of 168 hours), the absolute error, early stopping on the last 56 training days
+[[variants]]
+name = "point"
+model = "nbeatsx"
+
+# (b) the loss: the squared error (the mean, spikes pull it up), Huber (delta of one unit of the normalized
+# prices, 1.48 MAD)
+[[variants]]
+name = "mse"
+model = "nbeatsx"
+nbeatsx = {loss = "mse"}
+
+[[variants]]
+name = "huber"
+model = "nbeatsx"
+nbeatsx = {loss = "huber"}
+
+# (c) the anchor: the mean price of day D-1 subtracted from history and target and added back
+[[variants]]
+name = "anchor"
+model = "nbeatsx"
+nbeatsx = {anchor = true}
+
+# (a) a small search around the configuration of the paper: depth (three blocks per stack), width, dropout, a lower
+# learning rate (A6: early stopping chose a step before the first halving)
+[[variants]]
+name = "blocks_3"
+model = "nbeatsx"
+nbeatsx = {blocks_per_stack = 3}
+
+[[variants]]
+name = "units_256"
+model = "nbeatsx"
+nbeatsx = {units = 256}
+
+[[variants]]
+name = "units_1024"
+model = "nbeatsx"
+nbeatsx = {units = 1024}
+
+[[variants]]
+name = "dropout"
+model = "nbeatsx"
+nbeatsx = {dropout = 0.1}
+
+[[variants]]
+name = "lr_low"
+model = "nbeatsx"
+nbeatsx = {lr = 3e-4}
+
+# (d) the early-stopping days: 56 random days of the training data instead of the last 56
+[[variants]]
+name = "val_random"
+model = "nbeatsx"
+nbeatsx = {val_mode = "random"}
+
+# (f) the shared choices of B once more for the network, by the rule of B (0.1 EUR/MWh, 3 of 4 quarters): the asinh
+# after the median and MAD (B2 chose the level), and the window average of B3 (the mean of the models on the last 365,
+# 730 and 1461 training days and on all of them; also the ensemble over training windows of (d))
+[[variants]]
+name = "asinh"
+model = "nbeatsx"
+nbeatsx = {scaling = "asinh"}
+min_gain = 0.1
+min_better_quarters = 3
+every_seed = false
+
+[[variants]]
+name = "windows"
+model = "nbeatsx"
+weighting = {kind = "windows", windows = [365, 730, 1461]}
+min_gain = 0.1
+min_better_quarters = 3
+every_seed = false
+
+# --- probabilistic outputs, judged by the CRPS (their median is also reported as a point forecast)
+
+# (b) the 23 levels of QUANTILES with the mean pinball loss: the reference
+[[variants]]
+name = "quantiles"
+model = "nbeatsx"
+nbeatsx = {output = "quantiles"}
+
+# the CRPS directly: the pinball loss of every level weighted by the share of [0, 1] it stands for
+[[variants]]
+name = "quantiles_crps"
+model = "nbeatsx"
+nbeatsx = {output = "quantiles", loss = "crps"}
+
+# the Johnson SU distribution (log-likelihood; Marcjasz et al. 2023)
+[[variants]]
+name = "jsu"
+model = "nbeatsx"
+nbeatsx = {output = "jsu"}

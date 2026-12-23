@@ -1,0 +1,45 @@
+# C2 of phase 4 (ROADMAP.md, section "Model v4"): LEAR as in the benchmark, recalibrated every day on four windows,
+# with the inputs of B1 and the price level of B2 (inputs and target normalized by median and MAD without the asinh,
+# the "median" transformation); then the fuel prices as an input group; then a probabilistic forecast by quantile
+# regression on the forecasts of the chosen LEAR (QRA), on the price level and on the asinh scale.
+#     python scripts/model_variants.py --study lear_variants_v4   # about 3 hours on the laptop
+
+config = "lear_c2"
+
+# the fuel prices are an input group: the rule of B1 (0.1 EUR/MWh, 3 of 4 quarters); LEAR has no seeds
+min_gain = 0.1
+min_better_quarters = 3
+every_seed = false
+
+# the reference: the LEAR of B with daily recalibration (B2 measured it monthly)
+[[variants]]
+name = "lear"
+model = "lear"
+interval = "day"
+transform = "median"
+
+# the gas and CO2 price of the last day known at 12:00 on D-1 as two more inputs of every hour
+[[variants]]
+name = "lear_fuel"
+model = "lear"
+interval = "day"
+transform = "median"
+last_values = ["gas price_lag12", "CO2 price_lag12"]
+
+# QRA on the chosen LEAR: re-estimated every day on its forecasts of the last 364 days, so the chosen LEAR is also run
+# on the year before the validation year (from source_start on, its forecasts of the validation year are reused)
+[[variants]]
+name = "qra"
+model = "qra"
+of = "chosen"
+window = 364
+source_start = "2023-03-27"
+transform = "level"
+
+[[variants]]
+name = "qra_asinh"
+model = "qra"
+of = "chosen"
+window = 364
+source_start = "2023-03-27"
+transform = "asinh"

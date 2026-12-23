@@ -1,5 +1,5 @@
 # The data of phase 4 (ROADMAP.md, section "Model v4"): the SMARD data and the fuel prices downloaded on 2026-12-20
-# and the ENTSO-E data of the same hours (python -m spotforecast.data.entsoe; data/README.md): forecasts and installed
+# and the ENTSO-E data of the same hours (python scripts/download_data.py; data/README.md): forecasts and installed
 # capacities from the API, the outages from the File Library in a file of their own. None of the four files is in the
 # repository. The training and validation data are identical with the frozen files of phases 2 and 3 (step
 # A1); the days from 29 October 2026 are the live test and are only evaluated in step E2.

@@ -1,0 +1,62 @@
+# The LightGBM of v4 in the setting of B3 (ROADMAP.md, section "Model v4", C1 and C5): the inputs of B1, the price level
+# of B2, retrained every day with the window average. It confirms the one change of the settings that C1 tests in this
+# setting, chooses the probabilistic LightGBM and holds the forecasts of the LightGBM members from April 2023 to March
+# 2025 for the combination of stage D (the first year warms up the combination weights, the second evaluates them).
+#     python scripts/model_variants.py --study lgbm_members_v4                                   # the decision
+#     python scripts/model_variants.py --study lgbm_members_v4 --only lgbm --start 2023-04-01   # both years
+# The validation year of "lgbm" and "quantiles" is the same computation as in B3 (day_window_average) and in the screen
+# of C1 (quantiles), with the same functions; their cached forecasts were copied, so only the first year was computed.
+
+config = "lgbm_b1"
+seeds = [1, 2, 3]
+
+# a change of the model: at least 0.5 EUR/MWh better, with every seed better than the mean of the choice
+min_gain = 0.5
+min_better_quarters = 0
+every_seed = true
+
+# the point forecast: the settings of model v3, retrained every day, the mean of four models on the last 365, 730 and
+# 1461 days and on all days
+[[variants]]
+name = "lgbm"
+interval = "day"
+weighting = {kind = "windows", windows = [365, 730, 1461]}
+
+# the one test of C1 in this setting: 63 leaves and linear trees with a ridge penalty of 100 together (each gained about
+# 0.25 EUR/MWh in all four quarters of the monthly screen); the rule of a model change
+[[variants]]
+name = "leaves_63_linear"
+interval = "day"
+weighting = {kind = "windows", windows = [365, 730, 1461]}
+params = {num_leaves = 63, linear_tree = true, linear_lambda = 100.0}
+
+# QRA on the chosen point LightGBM, the cheapest quantile forecast, so it comes first: the quantiles get the centre of
+# the daily point forecast; re-estimated every day on the last 364 days (the forecasts from April 2023 on)
+[[variants]]
+name = "qra"
+model = "qra"
+of = "chosen"
+window = 364
+source_start = "2023-04-01"
+transform = "level"
+min_gain = 0.1
+min_better_quarters = 3
+
+[[variants]]
+name = "qra_asinh"
+model = "qra"
+of = "chosen"
+window = 364
+source_start = "2023-04-01"
+transform = "asinh"
+min_gain = 0.1
+min_better_quarters = 3
+
+# one LightGBM per level of QUANTILES on the price level, retrained every month (C1: a finer interval costs 8 hours per
+# seed and year weekly, days daily), seed 1; the rule of B against the QRA chosen before
+[[variants]]
+name = "quantiles"
+quantiles = true
+seeds = [1]
+min_gain = 0.1
+min_better_quarters = 3

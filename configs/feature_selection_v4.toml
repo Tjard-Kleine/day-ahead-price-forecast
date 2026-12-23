@@ -1,0 +1,80 @@
+# Feature selection of model v4, step B1 (ROADMAP.md, section "Model v4"): python scripts/select_features.py
+# --selection feature_selection_v4. LightGBM with the settings of model v3 (configs/lgbm_v3.toml), retrained every
+# month in the walk-forward over the validation year, the mean forecast of three seeds. It starts from the inputs of
+# model v3 (the base and the groups austria and fuel), adds one new group at a time and then checks that every group
+# of the result is still worth keeping (a group that the others make redundant, e.g. the raw fuel prices next to the
+# marginal costs, is removed: the cheaper variant wins).
+#
+# Only what is known at 12:00 on D-1 (data/README.md): prices of D-1 and, as the only price of day D, the Swiss one;
+# day-ahead forecasts; measured values and fuel prices shifted ("_lag12"); outages as known at 12:00 on D-1.
+
+model = "lgbm_v3"
+data = "data_v4"
+interval = "month"
+seeds = [1, 2, 3]
+
+base_features = ["Spot", "forecast residual load"]
+base_targets = ["Spot", "forecast residual load"]
+# the groups of model v3, part of the start but not protected from the backward step
+base_groups = ["austria", "fuel"]
+
+# a group is added (or kept) if it lowers the MAE of the validation year by at least min_gain (EUR/MWh) and is better
+# in at least min_better_quarters of its four quarters (the rules of the plan)
+min_gain = 0.1
+min_better_quarters = 3
+
+[groups.austria]
+# the day-ahead forecasts of the closest coupled neighbour (model v3)
+features = ["AT forecast load", "AT forecast onshore wind", "AT forecast solar"]
+future = ["AT forecast load", "AT forecast onshore wind", "AT forecast solar"]
+
+[groups.fuel]
+# the gas price (TTF settlement of D-2) and the CO2 price (the last EUA auction before D-1) (model v3)
+features = ["gas price_lag12", "CO2 price_lag12"]
+future = []
+
+[groups.calendar]
+# weekends, Mondays and public holidays of day D
+features = ["monday", "saturday", "sunday", "holiday"]
+future = ["monday", "saturday", "sunday", "holiday"]
+
+[groups.outages]
+# the unavailable dispatchable capacity in Germany and the unavailable nuclear capacity in France, as known at 12:00
+# on D-1 (ENTSO-E File Library)
+features = ["DE unavailable dispatchable", "FR unavailable nuclear"]
+future = ["DE unavailable dispatchable", "FR unavailable nuclear"]
+
+[groups.margin]
+# installed dispatchable capacity minus the unavailable one minus the forecast residual load
+features = ["margin"]
+future = ["margin"]
+
+[groups.swiss_price]
+# the Swiss day-ahead price: its auction closes at 11:00 on D-1, so the price of day D is known at 12:00
+features = ["price CH"]
+future = ["price CH"]
+
+[groups.corrected_load]
+# the load forecast plus its mean error at the same hour on D-2 to D-8
+features = ["corrected forecast load"]
+future = ["corrected forecast load"]
+
+[groups.ramp]
+# the change of the forecast residual load from the hour before
+features = ["forecast residual load ramp"]
+future = ["forecast residual load ramp"]
+
+[groups.france]
+# the day-ahead forecasts of the largest coupled neighbour
+features = ["FR forecast load", "FR forecast wind", "FR forecast solar"]
+future = ["FR forecast load", "FR forecast wind", "FR forecast solar"]
+
+[groups.other_neighbours]
+# the forecast residual load of NL, BE, CH, CZ, PL and DK1 together
+features = ["neighbours forecast residual load"]
+future = ["neighbours forecast residual load"]
+
+[groups.marginal_costs]
+# the marginal costs of a gas and a lignite plant from the fuel prices, next to or instead of the raw prices
+features = ["gas marginal cost_lag12", "lignite marginal cost_lag12"]
+future = []

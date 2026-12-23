@@ -1,152 +1,178 @@
 # Day-ahead forecast of the German electricity price
 
 At 12:00 on the day before, the day-ahead auction sets the 24 hourly electricity prices of the next day. This project
-forecasts these 24 prices for Germany with an ensemble of an LSTM and a linear model, and evaluates it once on a test
-quarter that was not touched during development.
+forecasts these 24 prices for Germany at that time, with only the information that is known then, and evaluates every
+model as it would run live: retrained regularly on the days before, never on the days it forecasts.
 
-**Result on the test split (Q1 2025, 89 days): a mean absolute error of 13.9 €/MWh, half the error of repeating the
-prices of the day before (29.0) and 11 % below a strong linear model (15.6), both significant (Diebold-Mariano,
-p ≤ 0.0001).** The inputs of the forecast day (weather, wind, solar, residual load) are measured values used as
-perfect forecasts, so the result is an upper bound for a forecast with real weather forecasts.
-
-![Forecasts of four test days](reports/figures/test_days.png)
-
-## Results
-
-Test split Q1 2025, evaluated once (`reports/test_results.md`), errors in €/MWh:
-
-| Forecast | MAE | RMSE | Median error | Hours within 10 / 20 €/MWh |
-|---|---|---|---|---|
-| Prices of the day before (day D-1) | 29.0 | 45.3 | 17.7 | 33 % / 54 % |
-| Ridge regression | 15.6 | 24.8 | 11.7 | 43 % / 74 % |
-| LSTM, mean of 3 seeds | 15.5 | 24.1 | 10.7 | 48 % / 73 % |
-| **Final model: mean of LSTM and Ridge** | **13.9** | **22.9** | **9.5** | **52 % / 78 %** |
-
-![Error per hour of the day](reports/figures/error_by_hour.png)
-
-- **The two models are complementary.** The LSTM is much better at night (MAE 7.1 against 11.5 for 00:00 to 06:00),
-  Ridge around midday when solar sets the price (18.4 against 21.5). Their mean beats both, the LSTM alone is no better
-  than Ridge on the test split.
-- **Single LSTMs are a gamble.** The three seeds of the same configuration reach 14.9, 15.6 and 17.2 on the test split.
-  Averaging the seeds and Ridge made the result robust; this was decided on the validation split before the test.
-- **Price spikes remain the limit.** Half of the hours are within 10 €/MWh, but days with scarcity spikes, such as the
-  Dunkelflaute of December 2024 with up to 936 €/MWh, are underestimated by every model.
-
-The validation quarter Q4 2024 was much more volatile: there the final model reaches 17.6 €/MWh against 37.9 for the
-prices of the day before.
-
-More analyses of the test split, such as the whole quarter hour by hour, the errors per weekday and price level, their
-distribution and why the ensemble works, are in [notebooks/03_results.ipynb](notebooks/03_results.ipynb).
+**Status.** Model v3, the mean of LightGBM and an LSTM, was evaluated once on 573 test days (April 2025 to October
+2026): a mean absolute error of **13.5 €/MWh** ([report](reports/v3/test_results_v3.md)); repeating the prices of the
+day before gives 29.0. Model v4 is in development: new data from the ENTSO-E Transparency Platform, LEAR and NBEATSx
+next to LightGBM, probabilistic forecasts and their combination. Its test will be the live days from 29 October 2026.
+Every step, decision and number is in the working journal [ROADMAP.md](ROADMAP.md).
 
 ## The task
 
 - **Forecast time:** 12:00 on day D-1, the closing time of the day-ahead auction.
-- **Target:** the 24 hourly prices of day D. The two days per year with a clock change (23 or 25 hours) are skipped.
-- **Known at forecast time:** all prices of D-1 (set in the auction on D-2); wind, solar, load and weather, also for
-  the afternoon of D-1 and for day D, as perfect day-ahead forecasts. Values without a day-ahead forecast (e.g.
-  conventional generation) would only be known until about 12:00 and are shifted by 12 hours; daily fuel prices by 24.
+- **Target:** the 24 hourly prices of day D for the bidding zone Germany/Luxembourg. Since 1 October 2025 the auction
+  sets quarter-hourly prices; the hourly price is their mean. The two days per year with a clock change are skipped.
+- **Information set:** what is known at 12:00 on D-1. The prices of D-1 (set on D-2); the day-ahead forecasts of load,
+  wind and solar for Germany and its neighbours; measured values only until about 12:00 (shifted by 12 hours); the gas
+  settlement of D-2 and the last CO₂ auction before D-1; power plant outages as they were published until 12:00 on
+  D-1. The prices of the neighbours for day D come from the same auction and are never known; the one exception is
+  Switzerland, whose own auction closes at 11:00. One limitation is documented: the wind and solar forecasts of SMARD
+  may be versions of up to 18:00. Tests in `tests/` guard against inputs that would be known only later;
+  [data/README.md](data/README.md) lists every column and when it is known.
 
-## Data
+## Evaluation
 
-Hourly data from January 2023 to March 2025 (15-minute values averaged per hour): spot price, generation by source,
-load, cross-border trade, installed capacities, gas, coal and CO₂ prices, and the mean wind speed and solar
-irradiance. The dataset comes from a university course and is not part of this repository. Prices, generation and
-load correspond to the public data of [SMARD.de](https://www.smard.de) (Bundesnetzagentur). To run the code, place it
-at `data/raw/energy_ger.parquet`; `configs/data.toml` lists the expected columns.
+The data is split in time: training from October 2018 to March 2024, the **validation year** April 2024 to March 2025
+(every decision is made here), the test period April 2025 to October 2026 (evaluated once, for model v3), and the live
+days from 29 October 2026 (the test of model v4).
 
-For phase 2 a public dataset from SMARD.de is downloaded with `python -m spotforecast.data.smard` (October 2018 to
-today, including the real day-ahead forecasts and the neighbouring countries); it is described in
-[data/README.md](data/README.md).
+- **Walk-forward.** A model is retrained at the start of every period (month, week or day) on all days before it and
+  forecasts the days of the period, as in live operation.
+- **Error measures.** The mean absolute error (MAE) in €/MWh, per quarter as well, and the second criterion: the error
+  in the hours above 250 €/MWh or below 0 €/MWh, always together with the hits and the false alarms of these hours,
+  because a model that forecasts spikes more often hits more of them and raises more false alarms.
+- **Quantile forecasts.** 23 levels (every 5 % from 5 to 95 % and 1, 2.5, 97.5, 99 %), scored by the pinball loss
+  $L_\tau(q, y) = \max\{\tau\,(y - q),\ (\tau - 1)(y - q)\}$ and the CRPS,
+  $\text{CRPS} = 2\int_0^1 L_\tau(q_\tau, y)\,d\tau \approx 2\sum_k w_k\,L_{\tau_k}(q_{\tau_k}, y)$, where $w_k$ is the
+  share of $[0, 1]$ that level $k$ stands for; for a point forecast the CRPS is the absolute error. The calibration is
+  the share of prices below the 5 % and the 95 % quantile.
+- **Significance.** The Diebold-Mariano test on the daily MAE (Lago et al. 2021): with $d_t$ the difference of the
+  daily MAE of two forecasts, $\bar d / \sqrt{\widehat{\operatorname{Var}}(d)/n}$ is asymptotically standard normal;
+  for quantile forecasts the same test on the daily CRPS.
+- **Rules.** A new model has to be at least 0.5 €/MWh better; a shared training decision at least 0.1 €/MWh and better
+  in 3 of the 4 quarters of the validation year, and the cheaper variant wins a tie. A change that raises the error in
+  the extreme hours by more than 1 €/MWh, or lowers it only through more false alarms, is discussed before it is taken.
 
-On 26 June 2024 a technical failure at EPEX SPOT partially decoupled the German market from the European day-ahead
-market coupling. The course data has the decoupled prices of that day, up to 2326 €/MWh without any scarcity behind
-them; SMARD has the normal price of the market coupling. Models on the course data leave the day out of their training
-targets (`exclude_days` in `configs/lstm.toml`); the final model below was trained before this was found and includes
-it.
+## Model v3 (tested)
 
-| Split | Forecast days | Days |
-|---|---|---|
-| Training | 2023-01-09 to 2024-09-30 | 628 |
-| Validation | 2024-10-01 to 2024-12-31 | 91 |
-| Test | 2025-01-01 to 2025-03-31 | 89 |
+The mean of two models, each the mean of three seeds, both retrained at the start of every month:
 
-## Model
+- **LightGBM** on one row per day and hour: the prices of the last 168 hours, the last value of every input (among
+  them the gas and CO₂ price), and for the hour of day D its forecast residual load and the Austrian load, wind and
+  solar forecasts. One model serves all 24 hours.
+- **LSTM** over the last 192 hours of price, forecast residual load, gas and CO₂ price; its last state is combined with
+  the forecast residual load of day D in a small network. It forecasts the deviation from the last known price and
+  trains for 19 epochs (the median best epoch of its validation runs).
 
-**Inputs.** The last 192 hours: spot price, its 7-day mean, solar and onshore/offshore wind generation, wind speed,
-solar irradiance, solar capacity and utilization, residual load (load − wind − solar), Saturday, Sunday and the share of
-the population with a public holiday, the gas, coal and CO₂ prices of the day before, and the hour of the day. For each
-hour of day D: wind speed, solar irradiance, wind and solar generation, residual load and the calendar.
+Two models with different errors are averaged because the mean of their forecasts has a smaller error than either
+when the errors are not perfectly correlated. The analyses are in [notebooks/v3/](notebooks/v3/) (results, and what the
+models learned from the merit order).
 
-**LSTM.** Three LSTM layers with 256 units read the history. Their last state, layer-normalized, is concatenated with
-the inputs of day D and passed through a hidden layer (256 units, GELU, dropout 0.5) to 24 outputs. The model
-forecasts the deviation from the last known price, and its output layer starts at zero, so the untrained model
-forecasts persistence. Huber loss, AdamW with learning rate 1e-3 and early stopping.
+## Model v4 (in development)
 
-**Ridge.** A linear model on the prices of the last 168 hours, all inputs of the last hour and the inputs of day D,
-with the regularization chosen by cross-validation on the training data.
+Stage B fixes the shared decisions with LightGBM in the walk-forward over the validation year:
 
-**Final model.** The mean of the forecasts of the LSTM trained with three seeds and of Ridge, 50/50. For the test it
-was retrained on training and validation data (17 epochs, the median best epoch of its validation runs).
+- **Inputs (B1).** A forward and backward selection of feature groups, each group kept only if it passes the rule,
+  added three to the inputs of v3: the forecast residual load of six neighbouring zones together, the hourly ramp of
+  the German forecast residual load, and the *margin*, the dispatchable capacity left in an hour,
+  $m_t = C^{\text{installed}}_t - C^{\text{unavailable}}_t - L^{\text{residual}}_t$, with the outages as known at
+  12:00 on D-1. A small or negative margin means that expensive plants or imports set the price.
+- **Target (B2).** The price level stays. The asinh transformation lowered the MAE but forecast fewer spikes: a model
+  trained on the squared error in the transformed scale forecasts about $E[\operatorname{asinh} P]$, and since sinh is
+  convex for high prices, $\sinh(E[\operatorname{asinh} P]) < E[P]$ where the distribution has a long upper tail
+  (Jensen's inequality). A quantile has no such bias, $Q_\tau(\sinh Y) = \sinh(Q_\tau(Y))$, so the asinh is tested
+  again for the quantile models. Removing the long-term seasonal component (Chęć, Uniejewski and Weron 2025) did not
+  help here.
+- **Training (B3).** Weights of the training days times the retraining interval (month, week, day). The weights:
+  none; recency, a day of age $a$ weighs $(1-\gamma)^{a}$ with $\gamma = 1/(365.25\,m)$ for an effective memory of
+  $m$ = 1, 2 or 4 years; the 730 days most similar to day D in gas price and forecast residual load; the mean of models
+  trained on the last 1, 2, 4 years and on all days.
 
-## How it was developed
+Stage C trains each model for itself, with the same rules:
 
-The full journal with all decisions and numbers is in [ROADMAP.md](ROADMAP.md). In short:
+- **Point forecasts.** LightGBM: the loss (squared, absolute or Huber error), linear models in the leaves and a small
+  tuning. LEAR (Lago et al. 2021): a LASSO per hour, recalibrated every day on four training windows and averaged over
+  them, here with the gas and CO₂ price as inputs.
+- **Quantile forecasts.** LightGBM gives one model per level, each trained on the pinball loss of its level and sorted
+  afterwards so that the quantiles do not cross. LEAR gives quantiles by quantile regression on its point forecasts
+  (QRA): for every hour $h$ and level $\tau$, $q_\tau(D, h) = a_{\tau,h} + b_{\tau,h}\,\hat y_{D,h}$, with $a$ and $b$
+  minimizing the pinball loss over the last 364 days, estimated again every day. For a fixed slope $b$ the best
+  intercept is the $\tau$-quantile of $y - b\,\hat y$, and the loss left is convex in $b$, so a one-dimensional search
+  finds the exact solution of the linear program in milliseconds. The same QRA on the daily point LightGBM gives
+  quantiles whose centre follows the daily retraining, for minutes instead of 23 models per refit.
+- **NBEATSx** (Olivares et al. 2022), on a GPU, first on a fixed split: trained once on the days until March 2024 and
+  evaluated on the validation year. Every variant changes one thing (loss, output, depth and width, dropout, learning
+  rate, the early-stopping days, an anchor that subtracts the mean price of day D-1 and adds it back) and is judged
+  against the reference; the variants that pass are combined and confirmed together. The quantile output can be
+  trained on the mean pinball loss of its levels or on the CRPS directly, $2\sum_k w_k L_{\tau_k}$, where $w_k$ is the
+  share of $[0, 1]$ that level $\tau_k$ stands for; the plain mean would overweight the tails, where the levels lie
+  closer together. Then the retraining interval is measured for the network itself (C4).
 
-1. **Sanity checks** (`notebooks/02_sanity_checks.ipynb`) of the time alignment, an overfit test on a single batch,
-   plots of single days and a check whether the model uses the inputs of day D.
-2. **Every change was trained with 3 seeds** and counted only if the mean MAE improved by at least 0.5 €/MWh with all
-   seeds better; the seed noise is 0.15 to 0.6 €/MWh. All decisions were made on the validation split.
-3. **Training fixes** (higher learning rate with early stopping): 24.4 → 23.8 €/MWh on the validation split.
-4. **Feature selection** (`scripts/select_features.py`): all 64 combinations of six feature groups, evaluated with Ridge
-   and LightGBM in four rolling quarterly folds, then confirmed with the LSTM. Calendar, residual load, renewables and
-   fuel prices: 23.6 → 18.7 €/MWh.
-5. **Hyperparameter search** with Optuna (50 trials, `python -m spotforecast.tune`). The best trials confirmed with 3
-   seeds were no better than the existing configuration, so it was kept.
-6. **Ensemble** of the LSTM seeds and Ridge: 18.7 → 17.6 €/MWh. Frozen as the final model.
-7. **One evaluation on the test split**, after a dry run of the same procedure on the validation split.
-
-## Limitations
-
-- **Perfect forecasts.** The weather, wind, solar and residual load of day D are measurements. With real day-ahead
-  forecasts the errors would be larger; the next step would be the forecasts of the ENTSO-E Transparency Platform.
-- **Spikes.** Scarcity spikes are not foreseen. Power plant outages and the neighbouring countries are not in the data.
-- **Little data.** Two years of training data and a single test quarter; the result may differ in other seasons.
-- **Point forecasts** without a statement of their uncertainty.
+The forecasts are combined per quantile and turned into probabilities of prices above 250 and below 0 €/MWh (D), and
+the frozen model is tested on the live days (E). The literature behind each step is collected in [docs/literature.md](docs/literature.md).
 
 ## Usage
 
 ```bash
-conda env create -f environment.yml    # or: pip install -e ".[dev]"
+conda env create -f environment.yml          # or: pip install -e ".[dev]"
 conda activate spotforecast
-# place the dataset at data/raw/energy_ger.parquet
 
-python -m spotforecast.predict --date 2025-02-14 --plot   # the final model (models/final/) for one day
-python -m spotforecast.train                              # one LSTM with configs/lstm.toml
-python -m spotforecast.evaluate                           # the newest run against the baselines (validation split)
-python -m spotforecast.evaluate --ensemble                # mean forecasts of the runs with the current features
-python scripts/compare_runs.py                            # all runs of logs/experiments.csv, mean ± std per config
-python scripts/select_features.py                         # feature selection with Ridge and LightGBM
-python -m spotforecast.tune --trials 50                   # hyperparameter search
-python -m spotforecast.final                              # final model on the test split (shows the existing report)
-python scripts/make_figures.py                            # the figures of this README
-python -m pytest tests                                    # tests against leakage
+python scripts/download_data.py              # the raw data of model v4 (asks for the ENTSO-E account, see below)
+python -m pytest tests                       # the tests, among them those against leakage
+python scripts/backtest.py --config lgbm_b1  # LightGBM of v4 in the walk-forward over the validation year
 ```
 
-The final model can only forecast days of the dataset, because it needs the measured values of the forecast day.
+| Script | What it does |
+|---|---|
+| `scripts/download_data.py` | downloads the raw data of a data config (`--config data_v4`, default) or a new snapshot (`--date`) |
+| `scripts/backtest.py` | one model (LightGBM, LEAR, NBEATSx) retrained every month, week or day over the validation year |
+| `scripts/select_features.py` | B1: forward and backward selection of feature groups |
+| `scripts/transform_target.py` | B2: the transformations of the target |
+| `scripts/retraining.py` | B3: weights of the training days × retraining interval |
+| `scripts/model_variants.py` | stage C: variants of the training of one model (loss, settings, inputs, quantiles), decided by the rules |
+| `scripts/time_nbeatsx.py` | the time of one NBEATSx fit, on a GPU or the CPU |
+| `scripts/v3_walk_forward.py` | model v3 refitted every month over the validation year |
+| `scripts/v3_final.py` | the test report of model v3, its dry run on the validation year and the export to `models/v3/` |
+
+**Data access.** The SMARD data of phases 2 and 3 is in the repository. SMARD needs no account, nor do the fuel prices
+(Yahoo Finance, EEX). The ENTSO-E data needs a free account on the
+[Transparency Platform](https://transparency.entsoe.eu): the security token of its API and the user name and password
+for its File Library. The download script reads them from the environment variables `ENTSOE_API_KEY`,
+`ENTSOE_USERNAME` and `ENTSOE_PASSWORD`, or asks for them without showing the input; they are used only by that run
+and never saved. Details in [data/README.md](data/README.md).
+
+Long runs save every period in `logs/`, so an interrupted run continues where it stopped. LightGBM and LEAR run on the
+CPU; NBEATSx and the LSTM of v3 are meant for a GPU (e.g. Colab).
 
 ## Repository
 
 ```
-configs/          lstm.toml (model and training), data.toml (preprocessing, splits), feature_selection.toml
-src/spotforecast/ data/ (preprocessing, features, windows), models/ (LSTM, baselines), train, evaluate, tune,
-                  final, predict
-scripts/          feature selection, run comparison, figures, model export
-notebooks/        sanity checks, results
-models/final/     the three LSTMs of the final model
-reports/          test results and figures
-tests/            tests against leakage
+configs/              data configs (data_smard, data_v3, data_v4), model configs (lgbm_v3, lstm_v3, lgbm_b1, lear_b1,
+                      lear_c2, nbeatsx_c3, lear_benchmark) and the configs of the studies of stages B and C
+src/spotforecast/
+    data/             downloads (SMARD, fuel prices, ENTSO-E), preprocessing, derived features, day windows
+    models/           LightGBM and Ridge, LEAR, NBEATSx, quantile regression on point forecasts (QRA), the LSTM of v3
+    backtest.py       the walk-forward of v4 and its metrics
+    studies/          the studies of stages B and C (feature groups, target, training days and interval, variants)
+    v3/               model v3: LSTM training, its walk-forward, the test report and the export
+scripts/              everything that is run (table above)
+tests/                tests of the pipeline, against leakage, and of every model and study
+data/                 raw data (only the SMARD file is versioned) and its description
+models/v3/            model v3 trained on all days
+reports/v1 … v3/      the test reports of models v1 to v3, with figures
+notebooks/v1 … v3/    the analyses of models v1 to v3
+docs/literature.md    the studies behind the decisions
+ROADMAP.md            the working journal: every step, decision and number
 ```
 
-## License
+## History
 
-[MIT](LICENSE)
+- **Model v1** (phase 1): an LSTM and Ridge on the dataset of a university course, with measured values of the forecast
+  day used as perfect forecasts; tested on the first quarter of 2025 ([report](reports/v1/test_results.md)).
+- **Model v2** (phase 2): LightGBM on the public SMARD data with real day-ahead forecasts, trained once
+  ([report](reports/v2/test_results_v2.md)).
+- **Model v3** (phase 3): the fuel prices as inputs, the mean of LightGBM and the LSTM, retrained every month
+  ([report](reports/v3/test_results_v3.md)).
+
+The code of their development (feature selection, tuning, models v1 and v2) was removed from the main branch at the
+start of phase 4; the tag [`phase-3`](https://github.com/Tjard-Kleine/day-ahead-price-forecast/tree/phase-3) holds the
+repository as it was, with which the notebooks can be run again.
+
+## License and data
+
+The code is licensed under [MIT](LICENSE). The SMARD data is licensed under CC BY 4.0: **Bundesnetzagentur |
+SMARD.de**. The fuel prices (Yahoo Finance, EEX) and the ENTSO-E data are for personal use and are not part of the
+repository; everyone downloads them with `scripts/download_data.py`.

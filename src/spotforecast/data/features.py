@@ -19,6 +19,17 @@ LIGNITE_EMISSIONS, LIGNITE_FUEL_COST = 1.1, 5.0
 # days of known errors of the load forecast that correct it; every error used is at least 48 hours old, so it is
 # known at 12:00 on D-1 for every hour of day D (the load is measured only until about 12:00 on D-1)
 LOAD_ERROR_DAYS = 7
+# the day-ahead forecasts of the neighbours that are not a feature group of their own (Austria and France are): the
+# columns of data/raw/entsoe_*.parquet that configs/data_v4.toml offers (no Czech wind, no Polish solar forecast)
+NEIGHBOUR_FORECASTS = {"NL": ["load", "wind", "solar"], "BE": ["load", "wind", "solar"], "CH": ["load", "wind", "solar"],
+                       "CZ": ["load", "solar"], "PL": ["load", "wind"], "DK1": ["load", "wind", "solar"]}
+
+
+def neighbours_residual_load(df: pd.DataFrame) -> pd.Series:
+    """The sum of the forecast load minus the forecast wind and solar generation of the neighbours in
+    NEIGHBOUR_FORECASTS, in MW."""
+    return sum(df[f"{zone} forecast load"] - sum(df[f"{zone} forecast {kind}"] for kind in kinds if kind != "load")
+               for zone, kinds in NEIGHBOUR_FORECASTS.items())
 
 
 def corrected_forecast_load(df: pd.DataFrame) -> pd.Series:
@@ -41,6 +52,10 @@ COMPUTED_FEATURES = {
     "forecast residual load ramp": (["forecast residual load"],
                                     lambda df: df["forecast residual load"].diff().fillna(0.0)),
     "corrected forecast load": (["conso", "forecast load"], corrected_forecast_load),
+    # what wind and solar leave to the other power plants of the neighbours: a high value means less export to
+    # Germany or more import from it
+    "neighbours forecast residual load": ([f"{zone} forecast {kind}" for zone, kinds in NEIGHBOUR_FORECASTS.items()
+                                           for kind in kinds], neighbours_residual_load),
     # the dispatchable capacity left after the outages known at 12:00 on D-1 and the forecast residual load
     # (data/raw/entsoe_*.parquet); small or negative in scarce hours
     "margin": (["DE installed dispatchable", "DE unavailable dispatchable", "forecast residual load"],

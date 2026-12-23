@@ -9,15 +9,16 @@ estimated by the LASSO on the inputs of one day: the prices of all 24 hours of D
 forecast for the 24 hours of D and, if it is also a history feature, of D-1 and D-7, and the calendar of D (monday,
 saturday, sunday, holiday). Before the fit every input and the target are normalized by their median and their median
 absolute deviation on the calibration window and transformed by asinh, which damps the spikes ("invariant"
-transformation of the benchmark); the forecast is transformed back. The penalty of each LASSO is chosen by the AIC
+transformation of the benchmark). Inputs that are only known until the forecast time, such as the gas and CO2 price
+(`last_values`), enter with their last known value, one input per day (phase 4, C2; not in the benchmark); the forecast is transformed back. The penalty of each LASSO is chosen by the AIC
 on the LARS path, then the LASSO is refitted with it. The forecast is the mean of four models with the calibration
 windows of 56, 84, 1092 and 1456 days (8 and 12 weeks, 3 and 4 years), the last days before the forecast day; LEAR
-is recalibrated every day in the benchmark (python -m spotforecast.backtest with the interval "day").
+is recalibrated every day in the benchmark (python scripts/backtest.py with the interval "day").
 
 LEAR has no weights of the training days: the short windows are its way to follow recent prices.
 """
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
 import numpy as np
@@ -33,18 +34,21 @@ MAD_TO_STD = 1.4826  # the median absolute deviation of a normal distribution ti
 
 @dataclass
 class Columns:
-    """Where LEAR finds its inputs in the day windows: exogenous forecasts of day D in Y and, for their lags, in X."""
+    """Where LEAR finds its inputs in the day windows: exogenous forecasts of day D in Y and, for their lags, in X;
+    the history features whose last known value is an input."""
     exogenous: list[int]
     exogenous_history: list[int]
     calendar: list[int]
+    last_values: list[int] = field(default_factory=list)
 
 
-def columns(features: list[str], targets: list[str]) -> Columns:
+def columns(features: list[str], targets: list[str], last_values: Optional[list[str]]=None) -> Columns:
     future = targets[1:]
     exogenous = [_n for _n in future if _n not in CALENDAR_FEATURES]
     return Columns(exogenous=[targets.index(_n) for _n in exogenous],
                    exogenous_history=[features.index(_n) for _n in exogenous if _n in features],
-                   calendar=[targets.index(_n) for _n in future if _n in CALENDAR_FEATURES])
+                   calendar=[targets.index(_n) for _n in future if _n in CALENDAR_FEATURES],
+                   last_values=[features.index(_n) for _n in last_values or []])
 
 
 def day_inputs(X: np.ndarray, Y: np.ndarray, cols: Columns) -> tuple[np.ndarray, np.ndarray]:
@@ -55,6 +59,7 @@ def day_inputs(X: np.ndarray, Y: np.ndarray, cols: Columns) -> tuple[np.ndarray,
     parts = [lag(k, 0) for k in PRICE_LAGS]
     parts += [Y[:, :, j] for j in cols.exogenous]
     parts += [lag(k, j) for j in cols.exogenous_history for k in (1, 7)]
+    parts += [X[:, -1:, j] for j in cols.last_values]
     return np.concatenate(parts, axis=1), Y[:, 0, cols.calendar]
 
 
@@ -75,6 +80,17 @@ class Invariant:
         return np.sinh(data) * self.scale + self.median
 
 
+class Median(Invariant):
+    """(x - median) / (MAD * 1.4826) per column without the asinh: the same scale for the penalty of the LASSO, the
+    price level untransformed (the "median" normalization of epftoolbox; phase 4, B2)."""
+
+    def transform(self, data: np.ndarray) -> np.ndarray:
+        return (data - self.median) / self.scale
+
+    def inverse(self, data: np.ndarray) -> np.ndarray:
+        return data * self.scale + self.median
+
+
 class Identity:
     def __init__(self, data: np.ndarray):
         pass
@@ -86,7 +102,7 @@ class Identity:
         return data
 
 
-TRANSFORMS = {"asinh": Invariant, "none": Identity}
+TRANSFORMS = {"asinh": Invariant, "median": Median, "none": Identity}
 
 
 def fit_hour(inputs: np.ndarray, target: np.ndarray) -> Lasso:
@@ -133,9 +149,11 @@ def predict_lear(models: list[WindowModel], X: np.ndarray, Y: np.ndarray, cols: 
     return np.mean(forecasts, axis=0)
 
 
-def lear(features: list[str], targets: list[str], windows: Optional[list[int]]=None, transform: str="asinh"):
-    """fit and predict for spotforecast.backtest; the weights of the training days are not used."""
-    cols = columns(features, targets)
+def lear(features: list[str], targets: list[str], windows: Optional[list[int]]=None, transform: str="asinh",
+         last_values: Optional[list[str]]=None):
+    """fit and predict for spotforecast.backtest; the weights of the training days are not used. last_values: history
+    features whose last known value is an input (e.g. "gas price_lag12")."""
+    cols = columns(features, targets, last_values)
     fit = lambda X, Y, w: fit_lear(X, Y, cols, windows or WINDOWS, transform)
     predict = lambda models, X, Y: predict_lear(models, X, Y, cols)
     return fit, predict

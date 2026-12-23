@@ -2,7 +2,19 @@ import torch
 import torch.nn as nn
 from functools import partial
 
-from spotforecast.utils import init_weights_normal
+
+def init_weights_normal(m: nn.Module, generator: torch.Generator):
+    """Kaiming initialization of the linear layers with the given generator, so that the seed fixes the weights."""
+    if isinstance(m, (nn.Conv2d, nn.Conv1d, nn.Linear)):
+        torch.nn.init.kaiming_normal_(m.weight, generator=generator)
+        if m.bias is not None:
+            nn.init.constant_(m.bias, 0)
+    elif isinstance(m, nn.LayerNorm):
+        nn.init.constant_(m.weight, 1.0)
+        nn.init.constant_(m.bias, 0)
+    elif isinstance(m, nn.BatchNorm2d):
+        nn.init.constant_(m.weight, 1)
+        nn.init.constant_(m.bias, 0)
 
 
 class EnergyLSTMNet(nn.Module):

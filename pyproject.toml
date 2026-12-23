@@ -11,19 +11,18 @@ dependencies = [
     "numpy",
     "pandas>=2,<3",  # preprocessing relies on pytz timezones (tz.localize)
     "pyarrow",
-    "scikit-learn",
-    "torch",
-    "tensorboard",
-    "matplotlib",
+    "scipy",  # Diebold-Mariano test, Johnson SU distribution
+    "scikit-learn",  # Ridge, LEAR (LassoLarsIC), scaling
+    "torch",  # LSTM of model v3, NBEATSx
+    "lightgbm",
     "holidays",  # public holidays of the German states for the calendar features
-    "lightgbm",  # model v2 and the second model of the feature selection
-    "optuna",  # hyperparameter search
     "openpyxl",  # the EEX auction reports (xlsx) of the fuel prices
     "xlrd",  # the older EEX auction reports (xls)
 ]
 
 [project.optional-dependencies]
 dev = ["pytest"]
+notebooks = ["matplotlib", "ipykernel"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

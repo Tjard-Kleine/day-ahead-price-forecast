@@ -6,13 +6,11 @@ its charts instead, which delivers one week of a series per request. Every week 
 an interrupted download continues where it stopped and a later run only fetches the new weeks. Source to cite:
 Bundesnetzagentur | SMARD.de; the market data is licensed under CC BY 4.0.
 
-    python -m spotforecast.data.smard                              # October 2018 to today -> data/raw/smard.parquet
-    python -m spotforecast.data.smard --start 2024-11-01 --end 2024-12-31 --output <file>    # a short test
+    python scripts/download_data.py    # every file of the data config, among them the SMARD file
 
 data/raw/smard.parquet is the frozen snapshot of the development (until 29 October 2026); newer downloads get their
-own file name, e.g. --output data/raw/smard_2026-12-20.parquet (ROADMAP.md, section "Model v4", step A1).
+own file name, e.g. data/raw/smard_2026-12-20.parquet (ROADMAP.md, section "Model v4", step A1).
 """
-import argparse
 import json
 import time
 import urllib.request
@@ -26,7 +24,6 @@ from spotforecast.config import PROJECT_ROOT
 
 BASE_URL = "https://www.smard.de/app/chart_data"
 CACHE_DIR = PROJECT_ROOT / "data" / "raw" / "smard" / "cache"
-OUTPUT = PROJECT_ROOT / "data" / "raw" / "smard.parquet"
 WEEK_MS = 7 * 24 * 3600 * 1000
 # a cached week counts as final when it was fetched at least this long after its end
 FINAL_AFTER_MS = 7 * 24 * 3600 * 1000
@@ -191,22 +188,3 @@ def download(start: str, end: Optional[str]=None) -> pd.DataFrame:
     data.index.name = "Date"
     return data
 
-
-def main():
-    parser = argparse.ArgumentParser(description="Downloads hourly German electricity market data from SMARD.de.")
-    parser.add_argument("--start", default="2018-10-01", help="first day, default: the start of the DE-LU price")
-    parser.add_argument("--end", help="last day, default: today")
-    parser.add_argument("--output", type=Path, default=OUTPUT)
-    args = parser.parse_args()
-
-    data = download(args.start, args.end)
-    data.reset_index().to_parquet(args.output)
-    print(f"\n{len(data)} hours and {data.shape[1]} columns from {data.index[0]:%Y-%m-%d} to "
-          f"{data.index[-1]:%Y-%m-%d %H:%M}, saved to {args.output}")
-    missing = data.isna().sum()
-    print("missing hours per column:")
-    print(missing[missing > 0].to_string() if missing.any() else "none")
-
-
-if __name__ == '__main__':
-    main()

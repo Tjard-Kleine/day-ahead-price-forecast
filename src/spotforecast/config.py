@@ -22,6 +22,7 @@ def load_config(name: str) -> dict:
 
 
 def load_data_config(config: dict) -> dict:
-    """The data config that a model config names with "data". Without it, configs/data.toml, the course data of
-    phase 1, so that the runs of phase 1 load the data they were trained on."""
-    return load_config(config.get("data", "data"))
+    """The data config that a model config names with "data", e.g. data_v4."""
+    if "data" not in config:
+        raise KeyError('A model config names its data config with data = "<name>", e.g. data = "data_v4"')
+    return load_config(config["data"])

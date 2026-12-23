@@ -10,10 +10,8 @@ A price is only known after its trading day (the settlement in the evening), so 
 earlier day, forward-filled over weekends and holidays. A model uses them shifted by 12 hours ("gas price_lag12"), like
 the measured values: at 12:00 on D-1 it then sees the gas settlement of D-2 and the last auction before D-1.
 
-    python -m spotforecast.data.fuel    # -> data/raw/fuel.parquet, hourly like data/raw/smard.parquet
-    python -m spotforecast.data.fuel --smard data/raw/smard_2026-12-20.parquet --output data/raw/fuel_2026-12-20.parquet
+    python scripts/download_data.py    # every file of the data config, among them the fuel prices
 """
-import argparse
 import io
 import json
 import urllib.request
@@ -29,8 +27,6 @@ FUEL_PRICES = ["gas price", "CO2 price"]
 # auctions pause for about three weeks around the turn of the year
 MAX_AGE_DAYS = {"gas price": 7, "CO2 price": 25}
 RAW_DIR = PROJECT_ROOT / "data" / "raw" / "fuel"
-OUTPUT = PROJECT_ROOT / "data" / "raw" / "fuel.parquet"
-SMARD = PROJECT_ROOT / "data" / "raw" / "smard.parquet"
 HEADERS = {"User-Agent": "Mozilla/5.0"}
 
 YAHOO_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{ticker}?period1={start}&period2={end}&interval=1d"
@@ -130,30 +126,20 @@ def hourly(daily: pd.Series, hours: pd.Series) -> pd.Series:
                      index=hours.index, name=daily.name)
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Downloads the daily gas and CO2 prices and writes them hourly next "
-                                                 "to the SMARD data.")
-    parser.add_argument("--output", default=str(OUTPUT))
-    parser.add_argument("--smard", default=str(SMARD), help="the SMARD file whose hours are filled, e.g. a newer "
-                                                            "download than the frozen data/raw/smard.parquet")
-    args = parser.parse_args()
 
+def download(hours: pd.Series) -> pd.DataFrame:
+    """The gas and CO2 price for every hour of hours (the "Date" column of a SMARD file), as a table with "Date" and
+    FUEL_PRICES; raises if a price is missing or older than MAX_AGE_DAYS at the end."""
     RAW_DIR.mkdir(parents=True, exist_ok=True)
-    hours = pd.read_parquet(args.smard, columns=["Date"])["Date"]
-    print("Downloading the TTF gas price from Yahoo Finance...")
+    print("Downloading the TTF gas price from Yahoo Finance...", flush=True)
     gas = download_ttf()
-    print(f"  {len(gas)} trading days, {gas.index.min():%Y-%m-%d} to {gas.index.max():%Y-%m-%d}")
-    print("Downloading the EUA auction results from EEX...")
+    print(f"  {len(gas)} trading days, {gas.index.min():%Y-%m-%d} to {gas.index.max():%Y-%m-%d}", flush=True)
+    print("Downloading the EUA auction results from EEX...", flush=True)
     co2 = download_eua()
-    print(f"  {len(co2)} auction days, {co2.index.min():%Y-%m-%d} to {co2.index.max():%Y-%m-%d}")
+    print(f"  {len(co2)} auction days, {co2.index.min():%Y-%m-%d} to {co2.index.max():%Y-%m-%d}", flush=True)
     for daily in [gas, co2]:
         check_coverage(daily, hours)
     data = pd.concat([hours] + [hourly(daily, hours) for daily in [gas, co2]], axis=1)[["Date"] + FUEL_PRICES]
     if data.isna().any().any():
         raise RuntimeError(f"Missing hours, nothing written: {data.isna().sum().drop('Date').to_dict()}")
-    data.to_parquet(args.output)
-    print(f"{len(data)} hours written to {args.output}, no missing values")
-
-
-if __name__ == '__main__':
-    main()
+    return data

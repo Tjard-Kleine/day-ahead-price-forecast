@@ -5,20 +5,18 @@ channels:
 dependencies:
   - python>=3.11
   - pandas<3
-  - torchvision 
-  - pytorch
-  - tensorboard
-  - scikit-learn
-  - nbformat
-  - ipykernel
   - pyarrow
-  - matplotlib
-  - holidays
+  - scipy
+  - scikit-learn
+  - pytorch
   - lightgbm
-  - optuna
+  - holidays
   - openpyxl
   - xlrd
   - pytest
+  # for the notebooks
+  - matplotlib
+  - ipykernel
   - pip
   - pip:
       - -e .

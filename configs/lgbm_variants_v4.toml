@@ -1,0 +1,65 @@
+# C1 of phase 4 (ROADMAP.md, section "Model v4"), the screen: LightGBM with the inputs of B1 and the price level of B2
+# (configs/lgbm_b1.toml), retraining every month without weights, so that every variant costs minutes; the candidates
+# that pass are confirmed with the interval and the weighting of B3 (configs/lgbm_final_v4.toml).
+#     python scripts/model_variants.py --study lgbm_variants_v4   # about 1.5 hours on the laptop
+
+config = "lgbm_b1"
+seeds = [1, 2, 3]
+
+# a change of the model: at least 0.5 EUR/MWh better, with every seed better than the mean of the choice
+min_gain = 0.5
+min_better_quarters = 0
+every_seed = true
+
+# the reference: the settings of model v3, the squared error (it estimates the mean)
+[[variants]]
+name = "l2"
+
+# the absolute error: it estimates the median, which the MAE rewards
+[[variants]]
+name = "l1"
+params = {objective = "regression_l1"}
+
+# Huber: the squared error up to 20 EUR/MWh (about 80 % of the errors of B1), the absolute error beyond
+[[variants]]
+name = "huber"
+params = {objective = "huber", alpha = 20.0}
+
+# linear models in the leaves, so that a tree can follow a level it has not seen (the weakness of v3); with a ridge
+# penalty on their coefficients (without it April 2024 got worse: 11.9 against 10.2)
+[[variants]]
+name = "linear_tree"
+params = {linear_tree = true, linear_lambda = 10.0}
+
+[[variants]]
+name = "linear_tree_100"
+params = {linear_tree = true, linear_lambda = 100.0}
+
+# a small tuning around the settings of v3 (300 trees, learning rate 0.05, 31 leaves, 20 days per leaf)
+[[variants]]
+name = "leaves_15"
+params = {num_leaves = 15, min_child_samples = 50}
+
+[[variants]]
+name = "leaves_63"
+params = {num_leaves = 63}
+
+[[variants]]
+name = "trees_1000"
+params = {n_estimators = 1000, learning_rate = 0.02}
+
+# the quantile models of the combination: one LightGBM per level of QUANTILES (23), seed 1 for the cost; on the price
+# level and on the asinh scale, decided by the CRPS with the rule of B (B2: a quantile, unlike a mean, transforms back
+# without bias)
+[[variants]]
+name = "quantiles"
+quantiles = true
+seeds = [1]
+
+[[variants]]
+name = "quantiles_asinh"
+quantiles = true
+transform = "asinh"
+seeds = [1]
+min_gain = 0.1
+min_better_quarters = 3

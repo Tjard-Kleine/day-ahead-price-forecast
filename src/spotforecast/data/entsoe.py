@@ -12,10 +12,8 @@ ENTSOE_USERNAME and ENTSOE_PASSWORD. None of them is ever written to a file or a
 repository: the reuse terms of the platform are not clear enough for that (data/README.md). Downloads are cached in
 data/raw/entsoe/cache/, so an interrupted run continues where it stopped and a later run only fetches what is new.
 
-    python -m spotforecast.data.entsoe --smard data/raw/smard_2026-12-20.parquet --output data/raw/entsoe_2026-12-20.parquet \
-        --parts forecasts capacities
-    python -m spotforecast.data.entsoe --smard data/raw/smard_2026-12-20.parquet \
-        --output data/raw/entsoe-outages_2026-12-20.parquet --parts outages
+    python scripts/download_data.py    # every file of the data config; asks for the token and the account if the
+                                       # environment variables are not set
 
 Outages: the API answers a query by bidding zone and period only with the *latest* version of every message, and
 asking for the earlier versions one message at a time takes 25 to 140 seconds per message (about 700 messages a month
@@ -27,7 +25,6 @@ installed power minus the smallest available power of the messages in force, wei
 the outage covers (unavailable_capacity). For live forecasts the API is enough: at 12:00 on D-1 the latest version is
 the one in force (list_outages).
 """
-import argparse
 import csv
 import gzip
 import io
@@ -53,7 +50,6 @@ from spotforecast.config import PROJECT_ROOT
 API_URL = "https://web-api.tp.entsoe.eu/api"
 TOKEN_VARIABLE = "ENTSOE_API_KEY"
 CACHE_DIR = PROJECT_ROOT / "data" / "raw" / "entsoe" / "cache"
-SMARD = PROJECT_ROOT / "data" / "raw" / "smard.parquet"
 TZ = "Europe/Berlin"
 
 # EIC codes of the bidding zones
@@ -695,35 +691,25 @@ def unavailable_capacity(versions: dict[str, list], hours: pd.DatetimeIndex, cut
     return frame
 
 
-# ------------------------------------------------------------------------------------------------------------- main
 
-def main():
-    parser = argparse.ArgumentParser(description="Downloads ENTSO-E data and writes them hourly next to the SMARD "
-                                                 "data.")
-    parser.add_argument("--smard", default=str(SMARD), help="the SMARD file whose hours are filled")
-    parser.add_argument("--output", required=True, help="e.g. data/raw/entsoe_2026-12-20.parquet")
-    parser.add_argument("--parts", nargs="+", default=["forecasts", "capacities", "outages"])
-    parser.add_argument("--start", help="first day, default: the first day of the SMARD file")
-    parser.add_argument("--end", help="last day, default: the last day of the SMARD file")
-    parser.add_argument("--workers", type=int, default=4)
-    args = parser.parse_args()
+# --------------------------------------------------------------------------------------------------------- download
 
-    dates = pd.read_parquet(args.smard, columns=["Date"])["Date"]
+def download(dates: pd.Series, parts: list[str], workers: int=4) -> pd.DataFrame:
+    """The parts ("forecasts", "capacities", "outages") for every hour of dates (the "Date" column of a SMARD file),
+    in its order, as a table with "Date"; a column with more than MAX_MISSING of its hours missing is dropped."""
     dates = dates.dt.tz_convert(TZ) if dates.dt.tz is not None else dates.dt.tz_localize(TZ)
-    first = pd.Timestamp(args.start, tz=TZ) if args.start else dates.min()
-    last = pd.Timestamp(args.end, tz=TZ) + pd.Timedelta(hours=23) if args.end else dates.max()
-    dates = dates[(dates >= first) & (dates <= last)]
     start, end = dates.min().tz_convert("UTC"), dates.max().tz_convert("UTC") + pd.Timedelta(hours=1)
     hours = pd.date_range(start, end, freq="h", inclusive="left")
-    client = Client()
-    print(f"ENTSO-E data for {first:%Y-%m-%d} to {last:%Y-%m-%d %H:%M}, parts: {', '.join(args.parts)}", flush=True)
+    client = Client() if {"forecasts", "capacities"} & set(parts) else None
+    print(f"ENTSO-E data for {dates.min():%Y-%m-%d} to {dates.max():%Y-%m-%d %H:%M}, parts: {', '.join(parts)}",
+          flush=True)
 
     frames = []
-    if "forecasts" in args.parts:
-        frames.append(download_forecasts(client, start - pd.Timedelta(days=1), end, args.workers))
-    if "capacities" in args.parts:
+    if "forecasts" in parts:
+        frames.append(download_forecasts(client, start - pd.Timedelta(days=1), end, workers))
+    if "capacities" in parts:
         frames.append(download_capacities(client, start, end))
-    if "outages" in args.parts:
+    if "outages" in parts:
         # a monthly file holds the time slices of that month of every version of every message, also of versions
         # published long before; so the files from the first month on suffice
         rows = download_outage_files(FileLibrary(), start, end)
@@ -737,20 +723,12 @@ def main():
     table[capacity_columns] = table[capacity_columns].ffill()
     table = table.reindex(hours)
     table.index = table.index.tz_convert(TZ)
-    table.index.name = "Date"
     table = table.reindex(dates.to_numpy())  # the hours of the SMARD file, in its order
     table.index.name = "Date"
     empty = table.columns[table.isna().mean() > MAX_MISSING]
     if len(empty):
-        print(f"not written, more than {MAX_MISSING:.0%} of the hours missing: {', '.join(empty)}", flush=True)
+        print(f"dropped, more than {MAX_MISSING:.0%} of the hours missing: {', '.join(empty)}", flush=True)
         table = table.drop(columns=empty)
-    table.reset_index().to_parquet(args.output)
-    print(f"\n{len(table)} hours and {table.shape[1]} columns written to {args.output} "
-          f"({client.requests} requests)", flush=True)
-    missing = table.isna().sum()
-    print("missing hours per column:")
-    print(missing[missing > 0].to_string() if missing.any() else "none")
-
-
-if __name__ == "__main__":
-    main()
+    if client is not None:
+        print(f"{client.requests} requests to the API", flush=True)
+    return table.reset_index()

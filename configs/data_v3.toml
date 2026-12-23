@@ -1,5 +1,5 @@
 # The data of phase 3 (ROADMAP.md): the SMARD data of phase 2 and the daily fuel prices, which are written hourly next
-# to it by python -m spotforecast.data.fuel and are not in the repository (data/README.md). Splits, columns and their
+# to it by python scripts/download_data.py --config data_v3 and are not in the repository (data/README.md). Splits, columns and their
 # preprocessing as in configs/data_smard.toml. A model config uses this data with data = "data_v3"
 base = "data_smard"
 

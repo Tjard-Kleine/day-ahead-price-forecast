@@ -1,5 +1,6 @@
 # Python
 __pycache__/
+.pytest_cache/
 *.py[cod]
 *.egg-info/
 .ipynb_checkpoints/
@@ -11,18 +12,12 @@ venv/
 # data, model weights and training logs are not versioned
 data/raw/*
 !data/raw/.gitkeep
-# except the public SMARD data of phase 2 (CC BY 4.0, Bundesnetzagentur | SMARD.de); its download cache stays out
+# except the public SMARD data of phases 2 and 3 (CC BY 4.0, Bundesnetzagentur | SMARD.de); its download cache stays out
 !data/raw/smard.parquet
-data/processed/*
-!data/processed/.gitkeep
 models/*
 !models/.gitkeep
-# except the final model of step 7, without optimizer state (scripts/export_final_models.py)
-!models/final/
-# and the final LightGBM models of model v2 (python -m spotforecast.final_v2)
-!models/final_v2/
-# and model v3 trained on all days, for live forecasts (python -m spotforecast.final_v3 --export)
-!models/final_v3/
+# except model v3 trained on all days, the reference of model v4 (python scripts/v3_final.py --export)
+!models/v3/
 logs/
 
 # editors / OS

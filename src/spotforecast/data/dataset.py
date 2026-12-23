@@ -213,12 +213,6 @@ def get_feature_dims(ds: EnergyDataset, num_targets: int=1) -> tuple[int, int]:
     return x.shape[-1], y.shape[-1] - num_targets
 
 
-def default_batch_transform(x: torch.Tensor, y: torch.Tensor, device: torch.device, train: bool):
-    x, y = x.to(device), y.to(device)
-    if y.shape[-1] == 1: y = y.squeeze(-1)  # y has shape (batch_size, 1)
-    return x, y
-
-
 def split_history_future_batch_transform(x: torch.Tensor, y: torch.Tensor, device: torch.device, train: bool, num_targets: int=1):
     """Turns a batch into the model input (history, future covariates) and the forecast target.
 

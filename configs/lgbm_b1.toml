@@ -1,0 +1,23 @@
+# LightGBM with the inputs of the feature selection B1 of phase 4 (ROADMAP.md, section "Model v4"; the run of
+# python scripts/select_features.py --selection feature_selection_v4): the inputs of model v3 plus the margin, the ramp
+# of the forecast residual load and the forecast residual load of the other neighbours, on the data of phase 4. The
+# settings of model v3 (LGBM_PARAMS, no [params]); the starting point of B2 and B3.
+#     python scripts/backtest.py --config lgbm_b1 --interval month
+
+model_name = "lgbm_b1"
+data = "data_v4"
+
+# history features: the prices of D-1, the forecasts, the gas and CO2 price known at 12:00 on D-1
+features = ["Spot", "forecast residual load", "AT forecast load", "AT forecast onshore wind", "AT forecast solar",
+            "gas price_lag12", "CO2 price_lag12", "margin", "forecast residual load ramp",
+            "neighbours forecast residual load"]
+# inputs of day D: only day-ahead forecasts
+targets = ["Spot", "forecast residual load", "AT forecast load", "AT forecast onshore wind", "AT forecast solar",
+           "margin", "forecast residual load ramp", "neighbours forecast residual load"]
+
+forecast_history = 192
+forecast_horizon = 24
+exclude_days = []
+
+# the mean forecast of one model per seed
+seeds = [1, 2, 3]

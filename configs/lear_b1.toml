@@ -1,0 +1,19 @@
+# LEAR (src/spotforecast/models/lear.py) with the inputs of the feature selection B1 of phase 4 (ROADMAP.md, section
+# "Model v4"), plus the calendar of day D, which LEAR always has (as in the benchmark). LEAR takes the forecasts of day
+# D that are also history features with their values of D-1 and D-7; inputs that are only history features (the fuel
+# prices of LightGBM) are not used by LEAR, so they are left out here; a gas input for LEAR is a question of C2.
+#     python scripts/backtest.py --model lear --config lear_b1 --interval month
+
+model_name = "lear_b1"
+data = "data_v4"
+
+features = ["Spot", "forecast residual load", "AT forecast load", "AT forecast onshore wind", "AT forecast solar",
+            "margin", "forecast residual load ramp", "neighbours forecast residual load"]
+targets = ["Spot", "forecast residual load", "AT forecast load", "AT forecast onshore wind", "AT forecast solar",
+           "margin", "forecast residual load ramp", "neighbours forecast residual load", "monday", "saturday",
+           "sunday", "holiday"]
+
+# the same days as LightGBM (lgbm_b1); LEAR itself uses the last 168 hours (D-1 to D-7)
+forecast_history = 192
+forecast_horizon = 24
+exclude_days = []

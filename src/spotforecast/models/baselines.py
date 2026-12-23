@@ -16,19 +16,6 @@ def stack_windows(ds: EnergyDataset) -> tuple[np.ndarray, np.ndarray]:
     return X, Y
 
 
-def naive_forecasts(X: np.ndarray, horizon: int) -> dict[str, np.ndarray]:
-    """Forecasts of the spot price (first history feature) that only repeat known values. The history ends at
-    midnight before the forecast day D, so its last 24 hours are the prices of day D-1."""
-    window = X.shape[1]
-    j = np.arange(horizon)
-    return {
-        "mean": np.zeros((len(X), horizon), dtype=X.dtype),  # the training mean is 0 after scaling
-        "persistence": np.repeat(X[:, -1:, 0], horizon, axis=1),
-        "day D-1": day_before(X, horizon),
-        "day D-7": X[:, window - 168 + j, 0],
-    }
-
-
 def ridge_features(X: np.ndarray, Y: np.ndarray, n_lags: int=168) -> np.ndarray:
     """Spot price of the last n_lags hours, all features of the last hour and the future covariates."""
     return np.c_[X[:, -n_lags:, 0], X[:, -1, :], Y[:, :, 1:].reshape(len(Y), -1)]
