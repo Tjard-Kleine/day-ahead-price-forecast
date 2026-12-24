@@ -107,8 +107,23 @@ Stage C trains each model for itself, with the same rules:
   median is its point forecast, so one network gives both. Then the retraining interval is measured for the network
   itself (C4).
 
-The forecasts are combined per quantile and turned into probabilities of prices above 250 and below 0 €/MWh (D), and
-the frozen model is tested on the live days (E). The literature behind each step is collected in [docs/literature.md](docs/literature.md).
+Stage D combines the members online: the forecast of day D is a convex combination of the members per hour $h$ and
+level $\tau$, $\tilde q_{\tau}(D, h) = \sum_k w_k\, q_{k,\tau}(D, h)$, with weights learnt from the days before D
+(the prices of D-1 are known at 12:00). The weights come from Bernstein Online Aggregation with the gradient trick,
+the algorithm of CRPS learning (Berrisch and Ziel 2023): the pinball loss is replaced by its tangent at the
+combination, so member $k$ has the regret $r_k = g\,(\tilde q - q_k)$ with $g = \mathbb 1\{y < \tilde q\} - \tau$,
+positive when a step towards $k$ would have lowered the loss. With a learning rate per member,
+$\eta_k = \min\big(1/(2E_k), \sqrt{\log K / V_k}\big)$ ($E_k$ the largest $|r_k|$ so far, $V_k$ the sum of
+$r_k^2$), the regrets are summed with a penalty on their variance, $R_k \leftarrow R_k + r_k - \eta_k r_k^2$, and
+$w_k \propto \eta_k e^{\eta_k R_k}$: a member that is better day after day gains weight faster than one that is
+better on average by large swings, and through the tangent a single spike cannot move the weights far. The weights
+are either one per member for the whole distribution (learnt on the CRPS) or one per level, smoothed over the levels
+by a Whittaker smoother (CRPS learning: the tails can come from another member than the centre); per hour or for the
+day; with a memory of all days or a forgetting factor. These settings are chosen online too: all of them run side by
+side, and each day takes the one with the lowest loss on the days before. The weights start equal a year before the
+validation year, which is the only year scored. The combined quantiles are then turned into probabilities of prices
+above 250 and below 0 €/MWh, and the frozen model is tested on the live days (E). The literature behind each step is
+collected in [docs/literature.md](docs/literature.md).
 
 ## Usage
 
@@ -129,6 +144,7 @@ python scripts/backtest.py --config lgbm_b1  # LightGBM of v4 in the walk-forwar
 | `scripts/transform_target.py` | B2: the transformations of the target |
 | `scripts/retraining.py` | B3: weights of the training days × retraining interval |
 | `scripts/model_variants.py` | stage C: variants of the training of one model (loss, settings, inputs, quantiles), decided by the rules |
+| `scripts/combine.py` | D1: the online combination of the members, warmed up on one year and scored on the next |
 | `scripts/time_nbeatsx.py` | the time of one NBEATSx fit, on a GPU or the CPU |
 | `scripts/diagnose_nbeatsx.py` | the training of NBEATSx examined: early stopping, seeds, calibration, retraining |
 | `scripts/v3_walk_forward.py` | model v3 refitted every month over the validation year |
@@ -148,12 +164,14 @@ CPU; NBEATSx and the LSTM of v3 are meant for a GPU (e.g. Colab).
 
 ```
 configs/              data configs (data_smard, data_v3, data_v4), model configs (lgbm_v3, lstm_v3, lgbm_b1, lear_b1,
-                      lear_c2, nbeatsx_c3, lear_benchmark) and the configs of the studies of stages B and C
+                      lear_c2, nbeatsx_c3, lear_benchmark) and the configs of the studies of stages B to D
 src/spotforecast/
     data/             downloads (SMARD, fuel prices, ENTSO-E), preprocessing, derived features, day windows
     models/           LightGBM and Ridge, LEAR, NBEATSx, quantile regression on point forecasts (QRA), the LSTM of v3
     backtest.py       the walk-forward of v4 and its metrics
-    studies/          the studies of stages B and C (feature groups, target, training days and interval, variants)
+    combination.py    the online combination of the members (BOA, CRPS learning)
+    studies/          the studies of stages B to D (feature groups, target, training days and interval, variants,
+                      combination)
     v3/               model v3: LSTM training, its walk-forward, the test report and the export
 scripts/              everything that is run (table above)
 tests/                tests of the pipeline, against leakage, and of every model and study

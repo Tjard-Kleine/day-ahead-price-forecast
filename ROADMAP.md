@@ -1033,18 +1033,60 @@ can get the data with one script and their own account.
     - **Decided by the user on 2026-12-23** (as proposed): **NBEATSx v4 is the quantile output with the window average, the learning rate 3e-4 and 56 random early-stopping days, and its median is its point forecast** (as planned in C3 b). Reasons: (1) the median is a better point forecast than the chosen point output (14.60 against 14.98, with every seed better: 14.63 to 14.87 against 15.06 to 15.29), though not by the 0.5 of a model change; (2) at equal accuracy the cheaper setting wins, and one network for point and quantiles halves the GPU time of C4 and C5 against two; (3) it hits more spikes than the point output with the window average (10 against 7) and its quantiles carry the tails that D needs. The spikes are meant to come from LightGBM (41 of 94 hit) and from the upper quantiles in the combination of D, not from the median of NBEATSx.
 - [ ] **C4. NBEATSx interval** in the walk-forward: a full refit every month against every week (3 seeds over two years: about 1.5 against 7 GPU hours); daily only as a warm start (continuing the training of the day before for a few hundred steps), and only if B3 showed daily clearly better than weekly.
   - **Prepared 2026-12-23** (`configs/nbeatsx_interval_v4.toml`), with the proposal of C3: the quantile output with the window average, the learning rate 3e-4 and the random early-stopping days, monthly (12 refits) against weekly (53 refits) over the validation year, 3 seeds (with the window average the seeds lie close together), the cheaper first, by the rule of B on the CRPS as in B3. Daily refits stay out: B3 found daily only 0.12 better than weekly for LightGBM, not clearly better, and the window average fits four networks per refit (about 145 against 635 fits, about 45 minutes against 3 hours on a T4). A warm start does not combine with the window average (several models per refit). The interval chosen is then run on the warm-up year April 2023 to March 2024 for C5. With the decision of C3 the configuration stands as prepared; waiting for the Colab run (cell below).
+  - **Result** (2026-12-24/25 on a T4, `logs/nbeatsx_interval_v4_colab_output.txt`, 20 minutes monthly, 90 minutes weekly):
+
+    | Interval | CRPS | median MAE (seeds) | CRPS per quarter | extreme MAE | spikes hit / false alarms | negative hit / false alarms | below q0.05 / q0.95 | pinball 0.01 / 0.99 |
+    |---|---|---|---|---|---|---|---|---|
+    | month | 10.44 | 13.67 (13.75, 13.76, 13.80) | 8.03, 8.70, 15.70, 9.35 | 45.35 | 12 / 13 | 303 / 56 | 9.4 % / 86.5 % | 0.63 / 1.83 |
+    | week | **10.18** | **13.38** (13.42, 13.54, 13.54) | 7.61, 8.51, 15.26, 9.36 | 43.89 | 12 / 16 | 302 / 59 | 9.5 % / 88.2 % | 0.59 / 1.76 |
+
+    Weekly passes the rule of B: +0.26 CRPS, better in 3 of 4 quarters (the first quarter of 2025 by 0.01 worse), DM p below 0.001; flag: 6 more false alarms (3 spikes, 3 negative).
+  - **Proposal** (to be confirmed by the user): **NBEATSx is retrained every week.** Reasons: (1) it passes the rule; (2) the flag is the case of B1 and B3: more false alarms at an extreme MAE that does not rise (here 1.5 lower) and the same spikes hit; (3) the cost is small: 90 minutes per year with 3 seeds on a T4, live one refit a week of about 100 seconds on the GPU or about 14 minutes on the laptop (12 fits of about 70 seconds).
+  - Observations for D, not decisions:
+    - **The retraining is what NBEATSx lacked on the fixed split**: the median falls from 14.60 (round 2 of C3) to 13.38. It stays 1.7 behind LightGBM (11.65) and 0.7 ahead of LEAR (14.07); like every model its worst quarter is the fourth of 2024 (the week from 4 November, the dark doldrums: MAE 40 to 42).
+    - **Its quantiles are too narrow**: 9.5 % of the prices lie below the 5 % quantile and 11.8 % above the 95 % quantile, so the central 90 % interval holds only 79 %; the pinball loss at 0.99 is 1.76 (the QRA members of C1 and C2: 0.68 to 1.28). **Proposal (to be confirmed)**: as in C1, the QRA on the median of the weekly NBEATSx (level, then asinh) against the quantiles of the network by the rule of B (`configs/nbeatsx_interval_v4.toml`, variants `qra` and `qra_asinh`; minutes on Colab once the warm-up year is computed).
 - [ ] **C5. Member forecasts** of every finalist in the walk-forward from April 2023 to March 2025, point and quantiles: the first year warms up the combination weights, the second evaluates them; the LSTM of v3 as a reference.
   - **Started 2026-12-23 in the night for LightGBM and LEAR**, in the absence of the user, with the proposals of B3, C1 and C2 (computing only, no decision: if the user decides otherwise, only the computing time is lost). `configs/lgbm_members_v4.toml`: the point LightGBM retrained every day with the window average (seeds 1 to 3) and the quantile LightGBM retrained every month (seed 1). Their validation year is the same computation as in B3 and in the screen of C1 (checked: the same forecasts to the last digit on two days of two seeds and one month of the quantiles), so those forecasts were copied and only April 2023 to March 2024 is computed (`logs/lgbm_members_v4_q1.log` to `q4.log`, `logs/lgbm_members_v4_quantiles.log`). LEAR with the fuel prices has its forecasts from 27 March 2023 on already (C2); for the QRA of the first year it also runs on 21 March 2022 to 26 March 2023 (`logs/lear_variants_v4_ext2022_1.log` to `4.log`), where its window of 1456 days is cut to the days since October 2018 (LEAR takes the days there are).
   - **Done 2026-12-23 at 08:30**, without errors: the point LightGBM has 727 days per seed (April 2023 to March 2025; missing are only the four days of the clock change, as everywhere), the quantile LightGBM 24 months, LEAR with the fuel prices 1100 days from 21 March 2022. Nine processes ran in parallel: 2 hours 43 minutes per quarter of the point LightGBM (three seeds), 70 minutes for the quantiles, 28 to 40 minutes per quarter of LEAR. The QRA (level) on LEAR with the fuel prices is computed for both years at once (`logs/backtest/lear_variants_v4/qra_of_lear_fuel_from_2023-04-01.csv`, 4 minutes); on the validation year it is the same as the QRA of C2 (difference below 10⁻¹²). An observation for D, not a decision: the median of the QRA is a worse point forecast than LEAR itself in the first year (MAE 12.22 against 11.42), in the validation year about the same (14.03 against 14.07); the point forecast of the combination should therefore come from the point members, not from the median of the QRA. The asinh QRA on LEAR with the fuel prices, which the user took as a member for the tails, is computed the same way (`qra_asinh_of_lear_fuel_from_2023-04-01.csv`, 7 minutes; on the validation year the same as in C2). Still missing for C5: NBEATSx (C3/C4 on the GPU), and for LightGBM the decision of `lgbm_members_v4` (C1).
+  - **LightGBM done 2026-12-23 at 17:02** (decision of C1): the point LightGBM on 28 March 2022 to 31 March 2023 (four processes, 134 to 158 minutes, 1101 forecasts, no errors; `logs/lgbm_members_v4_warmup_q1.log` to `q4.log`), then the QRA (level and asinh) on it for both years (`logs/backtest/lgbm_members_v4/qra_of_lgbm_from_2023-04-01.csv` and `qra_asinh_of_lgbm_from_2023-04-01.csv`, 6 minutes each, `logs/lgbm_members_v4_qra_warmup.log`); on the validation year both are the same as in C1 (difference below 10⁻¹²). In the warm-up year the point LightGBM has the MAE 10.10, the median of its QRA 9.88, the CRPS 7.57 (level) and 7.52 (asinh). An observation for D, not a decision: in the warm-up year all four QRA members are too wide (LightGBM level: 2.1 % below the 5 % quantile and 4.0 % above the 95 % quantile, LEAR level 1.4 % and 3.7 %), because their first 364 days of errors lie in the energy crisis of 2022; in the validation year they are calibrated. The weights learnt in the warm-up year see members that are too wide at first.
+  - **For LightGBM and LEAR C5 is complete** (point and four QRA members, 727 days each from 1 April 2023); missing is NBEATSx (after C4) and the LSTM of v3 as a reference.
+  - **NBEATSx prepared 2026-12-25** (with the proposal of C4, weekly): the warm-up year from Monday 27 March 2023 to the validation year, and the year before it from Monday 28 March 2022 for the QRA of the warm-up year (as for LightGBM and LEAR), each about 90 minutes on a T4 (Colab cells below). Both start on a Monday so that the weeks are those of C4 (a week starts on Monday; a walk-forward from Saturday 1 April 2023 would have a short first week and other refits than the cache). The combination takes NBEATSx from the cache with `start = "2023-03-27"` and cuts the days before 1 April 2023 off; for that the folder `logs/backtest/nbeatsx_interval_v4/` is copied from Drive to the laptop.
 
 ### Stage D: model selection and combination
 
 - [ ] **D0. Two comparisons of the models**, so that the model and its training are not mixed up (decided with the user on 2026-12-22): (1) **under equal conditions**: every model with the inputs of B on the same days, all retrained every month (the interval every model can afford; LEAR and LightGBM have it already, NBEATSx gets it from C4); it shows what is due to the model. (2) **in the best form**: every model with its own interval, loss and output from C; the members of the combination are chosen by this, because this is how they run live. The difference of (1) and (2) shows what each model's own training adds (LEAR on the validation year: monthly 14.60, daily 13.82). Compared NBEATSx runs always run on the same device.
 
 - [ ] **D1. Combination**: equal weights; Bernstein Online Aggregation (one weight per member that follows its recent errors); CRPS learning (below), so that the tails can come from another member than the centre.
+  - **Prepared 2026-12-24** while C4 runs on Colab (`src/spotforecast/combination.py`, `src/spotforecast/studies/combination.py`, `scripts/combine.py`, `configs/combination_v4.toml`, 8 tests). The design (proposal, to be confirmed by the user):
+    1. **Online over the two years of C5**: the weights start equal on 1 April 2023 and move after every day with the prices of that day (known at 12:00 on D-1); only the validation year is scored, so its weights have a year of history.
+    2. **BOA with the gradient trick** (Wintenberger 2017; the algorithm of CRPS learning, Berrisch and Ziel 2023): a learning rate per member that adapts to the scale of the losses, so nothing is tuned for it; through the tangent of the loss a single spike cannot move the weights far.
+    3. **The settings are chosen online**, as Berrisch and Ziel do: weights for the day or per hour; a memory of all days, about 100 or about 20 days (forgetting 0, 0.01, 0.05); for CRPS learning the smoothing of the weights over the levels (Whittaker, penalty 0, 10, 100, 1000). All run side by side and each day takes the one with the lowest loss on the days before; nothing is tuned on the validation year.
+    4. **The point forecast of the combination comes from the point members** (BOA on the absolute error), not from the median of the combined quantiles: in the warm-up year the median of the QRA on LEAR was clearly worse than LEAR itself (C5).
+    5. **Members**: point: LightGBM and LEAR (and the median of NBEATSx); quantiles: the four QRA members of C1 and C2 (and the quantiles of NBEATSx).
+  - **Preview without NBEATSx, no decision** (2026-12-24, `logs/combination_v4.log`, metrics `logs/combination_v4.csv`, one minute), validation year:
+
+    | Method | MAE / CRPS | against the best member | DM p | quarters better | note |
+    |---|---|---|---|---|---|
+    | LightGBM (best point member) | MAE 11.65 | | | | |
+    | equal weights, point | 12.12 | −0.47 | 1.00 | | LEAR is 2.4 worse |
+    | BOA, point | **11.56** | +0.09 | 0.04 | 3 | weights 0.78 / 0.22; extreme MAE 34.98 against 34.43 |
+    | asinh QRA on LightGBM (best quantile member) | CRPS 8.93 | | | | |
+    | equal weights, quantiles | 9.20 | −0.27 | 0.95 | | |
+    | BOA on the CRPS | **8.80** | +0.13 | 0.013 | 3 | 5.2 % below the 5 %, 5.1 % above the 95 % quantile |
+    | CRPS learning | 8.83 | +0.10 | 0.10 | 3 | |
+
+    - **Without NBEATSx the members are too alike to gain much**: LightGBM and LEAR share the inputs of B, LEAR is 2.4 worse, and BOA gives LightGBM 78 % of the weight. A combination gains from members whose errors differ; whether NBEATSx is one shows only C5.
+    - **CRPS learning moves the upper tail towards LEAR** (the two LEAR members together 39 % of the weight at the 95 % quantile, 24 % at the median), but at the outermost levels it is worse than the asinh QRA on LightGBM alone (pinball loss at 0.99: 0.85 against 0.68): only 1 % of the prices lie above the 99 % quantile, so the weights there learn from few days, and the smoothing pulls them towards the levels next to them. **A fixed task of D4** (below).
+    - The settings chosen: weights per hour in all methods, mostly a memory of about 100 days (forgetting 0.01), smoothing 10.
+    - **Open for D4**: the rule by which a combination replaces the best single member (proposal follows with the full set of members).
 - [ ] **D2. Reconciliation of hours and blocks** (THieF, Lipiecki et al. 2025): forecasts of the means of blocks of 2 to 24 hours, the daily mean included, reconciled with the hourly forecasts.
 - [ ] **D3. Event probabilities** for prices above 250 and below 0 €/MWh from the combined quantiles, recalibrated for these events (outcome-conditional recalibration, Wessel et al. 2026); Brier score and reliability diagram. A separate spike classifier (Hagfors et al. 2016) only if the quantiles are badly calibrated.
 - [ ] **D4. Selection** of the members and the combination by the rules; nothing of A to C changes here.
+  - [ ] **The outermost levels of the combination** (to be done in any case, decided by the user on 2026-12-24). In the preview of D1 the combination is worse at the 99 % quantile than the asinh QRA on LightGBM alone (pinball loss 0.85 for CRPS learning and 0.76 for BOA on the CRPS against 0.68); at the 1 % quantile CRPS learning is slightly worse (0.51 against 0.49), BOA better (0.46). With all members, NBEATSx included:
+    1. **Measure** for every member and every method the pinball loss of every level from 0.9 up and from 0.1 down, and the share of prices beyond the 1 % and the 99 % quantile (it should be 1 % each), per quarter.
+    2. **Look at why**: the weights of the outer levels over time. With weights per hour the 99 % quantile of one hour is exceeded on about 1 % of the days, about 3 to 4 times a year, so its weights learn from very few days; the smoothing then pulls them towards the levels next to them, and it runs over the index of the levels, although the grid is denser in the tails (0.01, 0.025, 0.05).
+    3. **Candidates**, each by the rule and the cheaper first: weights for the day instead of per hour at the outer levels (24 times as many exceedances to learn from); the smoothing on the scale of the levels instead of their index, or none at the outer levels; the outer levels from the best tail member alone (chosen on the warm-up year); recalibrating the outer quantiles afterwards (as in D3).
+    4. **Criterion**: the CRPS of the whole distribution must not get worse (the rule of B); the pinball loss at 0.01 and 0.99 and the calibration of the outer levels are the second criterion, like the spike criterion for point forecasts.
 
 ### Stage E: freeze and test
 
@@ -1158,6 +1200,28 @@ import torch; assert torch.cuda.is_available(), "no GPU runtime, the usage limit
 !python -u scripts/model_variants.py --study nbeatsx_interval_v4 2>&1 | tee -a logs/nbeatsx_interval_v4.log
 ```
 
+C5, NBEATSx retrained weekly on the warm-up year (about 90 minutes; first, it is needed in any case):
+
+```python
+import torch; assert torch.cuda.is_available(), "no GPU runtime, the usage limit of Colab is probably reached"
+!python -u scripts/model_variants.py --study nbeatsx_interval_v4 --only week --start 2023-03-27 --end 2024-04-01 2>&1 | tee -a logs/nbeatsx_c5_warmup.log
+```
+
+Then the QRA on its median against its quantiles (minutes; the month and the week come from the saved forecasts); send back the output from "probabilistic variants" on:
+
+```python
+!python -u scripts/model_variants.py --study nbeatsx_interval_v4 2>&1 | tee -a logs/nbeatsx_interval_v4_qra.log
+```
+
+Then the year before the warm-up year, for the QRA of the warm-up year (about 90 minutes):
+
+```python
+import torch; assert torch.cuda.is_available(), "no GPU runtime, the usage limit of Colab is probably reached"
+!python -u scripts/model_variants.py --study nbeatsx_interval_v4 --only week --start 2022-03-28 --end 2023-03-27 2>&1 | tee -a logs/nbeatsx_c5_2022.log
+```
+
+Finally download the folder `MyDrive/spotforecast/logs/backtest/nbeatsx_interval_v4/` (a few MB) to `logs/backtest/nbeatsx_interval_v4/` on the laptop, for the combination of D.
+
 ### Compute (estimates; A6 measures NBEATSx)
 
 | Run | Where | Estimate |
@@ -1187,4 +1251,5 @@ Free Colab has a GPU quota (reached once in phase 3): long runs go in blocks and
 6. B3 (decided 2026-12-23: the daily window average for LightGBM, with the flag of 12 more false alarms and 12 more spikes hit at the same extreme error). Stage B is closed.
 7. C1 (left to my recommendation on 2026-12-23; result the same day): the combination of 63 leaves and linear trees, tested once in the setting of B3, fails (+0.31), so the point LightGBM keeps the settings of v3; the probabilistic LightGBM is the QRA on the daily point LightGBM (CRPS 9.09), the quantile LightGBM is dropped; the asinh QRA on LightGBM goes to D as a candidate member for the tails (decided by the user on 2026-12-23).
 8. C2 (decided 2026-12-23): LEAR with the gas and CO₂ price; QRA on the price level; the asinh QRA goes to D as a candidate member for the tails.
-9. C3 (decided 2026-12-23): NBEATSx v4 is the quantile output with the window average, the learning rate 3e-4 and the random early-stopping days; its median is its point forecast. Next: C4 on Colab.
+9. C3 (decided 2026-12-23): NBEATSx v4 is the quantile output with the window average, the learning rate 3e-4 and the random early-stopping days; its median is its point forecast.
+10. C4 (proposal 2026-12-25): NBEATSx retrained every week (+0.26 CRPS, 3 quarters, flag: 6 more false alarms at a lower extreme MAE); the QRA on its median tested against its own quantiles as in C1.

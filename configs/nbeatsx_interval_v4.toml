@@ -5,6 +5,10 @@
 # refits are out of the budget, and B3 found daily only 0.12 better than weekly for LightGBM.
 #     python scripts/model_variants.py --study nbeatsx_interval_v4   # on a GPU: about 45 minutes monthly, 3 hours weekly
 # 3 seeds: with the window average the seeds of NBEATSx lie close together (C3, second round: 14.63 to 14.87).
+# C5 (after C4, weekly): the warm-up year and the year before it, from Mondays so that the weeks are the same as here:
+#     python scripts/model_variants.py --study nbeatsx_interval_v4 --only week --start 2023-03-27 --end 2024-04-01
+#     python scripts/model_variants.py --study nbeatsx_interval_v4 --only week --start 2022-03-28 --end 2023-03-27
+# The QRA variants below need the first of them (the 364 days before the validation year).
 
 config = "nbeatsx_c3"
 seeds = [1, 2, 3]
@@ -26,3 +30,22 @@ model = "nbeatsx"
 interval = "week"
 weighting = {kind = "windows", windows = [365, 730, 1461]}
 nbeatsx = {output = "quantiles", lr = 3e-4, val_mode = "random"}
+
+# The quantiles of the network are too narrow (C4: 9.5 % of the prices below the 5 % and 11.8 % above the 95 %
+# quantile). As in C1 for LightGBM: QRA on the median of the weekly NBEATSx, re-estimated every day on the last 364
+# days, against the quantiles of the network by the rule of B; then the asinh QRA against the choice before it.
+[[variants]]
+name = "qra"
+model = "qra"
+of = "week"
+window = 364
+source_start = "2023-03-27"
+transform = "level"
+
+[[variants]]
+name = "qra_asinh"
+model = "qra"
+of = "week"
+window = 364
+source_start = "2023-03-27"
+transform = "asinh"

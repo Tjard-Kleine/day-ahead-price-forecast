@@ -1,0 +1,41 @@
+# D1 of phase 4 (ROADMAP.md, section "Model v4"): the online combination of the members chosen in stage C, over the
+# two years of C5. The weights start equal on 1 April 2023 and learn every day; only the validation year from
+# 1 April 2024 on is scored (spotforecast.studies.combination).
+#     python scripts/combine.py --study combination_v4
+# NBEATSx joins after C4 and its warm-up year (C5): its median as a point member and its quantiles as a quantile
+# member, from the cache of nbeatsx_interval_v4 (copied from Drive), e.g.
+#     nbeatsx = {study = "nbeatsx_interval_v4", variant = "week", start = "2023-03-27"}   # in [point] and [quantiles]
+# (weekly retraining starts on a Monday, as in the cache; the days before 1 April 2023 are cut off)
+
+start = "2023-04-01"
+evaluate = "2024-04-01"
+end = "2025-04-01"
+
+# the point members: the forecasts of C1 and C2, retrained every day (LightGBM: the mean of three seeds)
+[point]
+lgbm = {study = "lgbm_members_v4", variant = "lgbm"}
+lear = {study = "lear_variants_v4", variant = "lear_fuel"}
+
+# the quantile members: QRA on the price level (the probabilistic member of C1 and C2) and the asinh QRA (candidates
+# for the tails, decided by the user on 2026-12-23)
+[quantiles]
+lgbm_qra = {file = "logs/backtest/lgbm_members_v4/qra_of_lgbm_from_2023-04-01.csv"}
+lgbm_qra_asinh = {file = "logs/backtest/lgbm_members_v4/qra_asinh_of_lgbm_from_2023-04-01.csv"}
+lear_qra = {file = "logs/backtest/lear_variants_v4/qra_of_lear_fuel_from_2023-04-01.csv"}
+lear_qra_asinh = {file = "logs/backtest/lear_variants_v4/qra_asinh_of_lear_fuel_from_2023-04-01.csv"}
+
+# the settings chosen online, each day the one with the lowest loss on the days before (Berrisch and Ziel 2023):
+# weights for the day or per hour; a memory of all days, about 100 or about 20 days; for CRPS learning the smoothing
+# of the weights over the levels, from none to almost a straight line
+[grid.point]
+hours = ["shared", "each"]
+forget = [0.0, 0.01, 0.05]
+
+[grid.boa_crps]
+hours = ["shared", "each"]
+forget = [0.0, 0.01, 0.05]
+
+[grid.crps_learning]
+hours = ["shared", "each"]
+forget = [0.0, 0.01, 0.05]
+smoothing = [0.0, 10.0, 100.0, 1000.0]
