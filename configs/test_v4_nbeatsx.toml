@@ -1,0 +1,14 @@
+# E2 of phase 4 (ROADMAP.md, section "Model v4"): NBEATSx of model v4 as frozen, in the walk-forward over the test
+# (configs/data_v4_test.toml): the variant "week" of configs/nbeatsx_interval_v4.toml unchanged, retrained every week
+# from a Monday, 3 seeds; on Colab. Only the forecasts are computed here; the test is scripts/test_v4.py.
+#     python scripts/model_variants.py --study test_v4_nbeatsx --only week --start 2025-03-31
+
+config = "nbeatsx_c3_test"
+seeds = [1, 2, 3]
+
+[[variants]]
+name = "week"
+model = "nbeatsx"
+interval = "week"
+weighting = {kind = "windows", windows = [365, 730, 1461]}
+nbeatsx = {output = "quantiles", lr = 3e-4, val_mode = "random"}

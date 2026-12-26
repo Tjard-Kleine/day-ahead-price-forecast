@@ -1,0 +1,3 @@
+# The LSTM of model v3 (configs/lstm_v3.toml, unchanged) on the data of the live days (configs/data_v3_live.toml, E2).
+base = "lstm_v3"
+data = "data_v3_live"

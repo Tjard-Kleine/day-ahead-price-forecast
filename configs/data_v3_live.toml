@@ -1,0 +1,5 @@
+# The data of model v3 (configs/data_v3.toml) from the snapshot downloaded on 2026-12-26, for its forecasts of the live
+# days from 29 October 2026, against which model v4 is tested (ROADMAP.md, section "Model v4", E2). Model v3 is not
+# changed; only its data reach further.
+base = "data_v3"
+path = ["data/raw/smard_2026-12-26.parquet", "data/raw/fuel_2026-12-26.parquet"]

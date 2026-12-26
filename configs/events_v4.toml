@@ -1,0 +1,35 @@
+# D3 of phase 4 (ROADMAP.md, section "Model v4"): the probabilities of a price above 250 and below 0 EUR/MWh from the
+# quantile forecasts, raw and recalibrated online (Platt scaling on the days before), over the two years of C5; only
+# the validation year from 1 April 2024 on is scored (spotforecast.studies.events).
+#     python scripts/combine.py --study combination_v4            # first: the combined quantiles
+#     python scripts/event_probabilities.py --study events_v4
+
+start = "2023-04-01"
+evaluate = "2024-04-01"
+end = "2025-04-01"
+min_events = 10   # the recalibration starts when the days before hold 10 events and 10 hours without
+# the recalibration on all days before (0) or on the last 365, 180 or 90 days, chosen online every day
+windows = [0, 365, 180, 90]
+# the Platt scaling, and the Platt scaling or the isotonic regression (which can bend only the top), chosen online
+methods = ["platt", "isotonic"]
+# the choice (decision 13): the probabilities of the quantiles chosen in D4; a later version or another source only if
+# its Brier score is significantly lower (Diebold-Mariano, p < alpha)
+reference = "final"
+alpha = 0.05
+
+[events]
+spike = {above = 250.0}
+negative = {below = 0.0}
+
+# the combinations of D1 and the quantile members
+[sources]
+final = "logs/backtest/final_v4/quantiles_boa_lgbm_nbeatsx_upper_tail.csv"
+crps_learning = "logs/backtest/combination_v4/crps_learning.csv"
+boa_crps = "logs/backtest/combination_v4/boa_crps.csv"
+equal_quantiles = "logs/backtest/combination_v4/equal_quantiles.csv"
+lgbm_qra = "logs/backtest/lgbm_members_v4/qra_of_lgbm_from_2023-04-01.csv"
+lgbm_qra_asinh = "logs/backtest/lgbm_members_v4/qra_asinh_of_lgbm_from_2023-04-01.csv"
+lear_qra = "logs/backtest/lear_variants_v4/qra_of_lear_fuel_from_2023-04-01.csv"
+lear_qra_asinh = "logs/backtest/lear_variants_v4/qra_asinh_of_lear_fuel_from_2023-04-01.csv"
+nbeatsx = "logs/backtest/nbeatsx_interval_v4/week_from_2023-04-01.csv"
+nbeatsx_qra_asinh = "logs/backtest/nbeatsx_interval_v4/qra_asinh_of_week_from_2023-04-01.csv"

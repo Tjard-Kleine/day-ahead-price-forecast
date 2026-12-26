@@ -1,0 +1,12 @@
+# E2 of phase 4 (ROADMAP.md, section "Model v4"): the point LightGBM of model v4 as frozen, in the walk-forward over
+# the test (configs/data_v4_test.toml): the variant "lgbm" of configs/lgbm_members_v4.toml unchanged, retrained every
+# day with the window average, 3 seeds. Only the forecasts are computed here; the test is scripts/test_v4.py.
+#     python scripts/model_variants.py --study test_v4_lgbm --only lgbm --start 2025-04-01 --end 2025-09-01   # etc.
+
+config = "lgbm_b1_test"
+seeds = [1, 2, 3]
+
+[[variants]]
+name = "lgbm"
+interval = "day"
+weighting = {kind = "windows", windows = [365, 730, 1461]}

@@ -1,0 +1,114 @@
+# D4 of phase 4 (ROADMAP.md, section "Model v4"): the candidate solutions for the final point forecast and quantiles,
+# from the simplest to the most elaborate; each replaces the choice before it if it is better and significantly so
+# (decision 13 of the user, spotforecast.studies.final_selection).
+#     python scripts/select_final.py --study final_v4
+
+start = "2023-04-01"      # the combinations learn from here (the two years of C5)
+evaluate = "2024-04-01"   # the validation year, the only one scored
+end = "2025-04-01"
+alpha = 0.05              # a candidate replaces the choice only if DM p < alpha
+tail_tolerance = 0.05     # the pinball loss at 0.01 or 0.99 more than 5 % above the choice is shown to the user
+# decision 14 (2026-12-25): a point forecast must not get significantly worse on the hours of a spike or of a
+# negative price (MAE, 95 % bootstrap interval over the days), against the choice before it and against the first
+extreme_guard = true
+
+[members.point]
+lgbm = {study = "lgbm_members_v4", variant = "lgbm"}
+lear = {study = "lear_variants_v4", variant = "lear_fuel"}
+nbeatsx = {file = "logs/backtest/nbeatsx_interval_v4/week_from_2023-04-01.csv"}
+
+[members.quantiles]
+lgbm_qra = {file = "logs/backtest/lgbm_members_v4/qra_of_lgbm_from_2023-04-01.csv"}
+lgbm_qra_asinh = {file = "logs/backtest/lgbm_members_v4/qra_asinh_of_lgbm_from_2023-04-01.csv"}
+lear_qra = {file = "logs/backtest/lear_variants_v4/qra_of_lear_fuel_from_2023-04-01.csv"}
+lear_qra_asinh = {file = "logs/backtest/lear_variants_v4/qra_asinh_of_lear_fuel_from_2023-04-01.csv"}
+nbeatsx_quantiles = {file = "logs/backtest/nbeatsx_interval_v4/week_from_2023-04-01.csv"}
+nbeatsx_qra_asinh = {file = "logs/backtest/nbeatsx_interval_v4/qra_asinh_of_week_from_2023-04-01.csv"}
+
+# the point forecast: LightGBM alone (the choice of C1), then BOA with one more model (LEAR runs on the CPU in
+# minutes, NBEATSx every week), then with both
+[[point]]
+name = "lgbm"
+members = ["lgbm"]
+
+[[point]]
+name = "boa_lgbm_lear"
+members = ["lgbm", "lear"]
+
+[[point]]
+name = "boa_lgbm_nbeatsx"
+members = ["lgbm", "nbeatsx"]
+
+# the hours split (2026-12-25, after decision 14): LightGBM where the chosen quantiles reach an extreme price (a spike
+# more likely than 1 %, a negative price more likely than 5 %), the BOA of LightGBM and NBEATSx in all other hours
+[[point]]
+name = "split_lgbm_boa_nbeatsx"
+members = ["lgbm", "nbeatsx"]
+split = {member = "lgbm", above = {level = 0.99, price = 250.0}, below = {level = 0.05, price = 0.0}}
+
+[[point]]
+name = "boa_all"
+members = ["lgbm", "lear", "nbeatsx"]
+
+# the quantiles: the QRA on LightGBM (the choice of C1), its asinh QRA (the best member), both combined (one model
+# live), then with LEAR, with NBEATSx, with both; with all three models also CRPS learning, the upper outermost levels
+# from the member that was best there in the warm-up year (the task of D4, decided by its own criterion; also for
+# the combination with NBEATSx), and without the quantiles of the network, whose upper tail is the lowest on spike days
+[[quantiles]]
+name = "lgbm_qra"
+members = ["lgbm_qra"]
+
+[[quantiles]]
+name = "lgbm_qra_asinh"
+members = ["lgbm_qra_asinh"]
+
+[[quantiles]]
+name = "boa_lgbm"
+members = ["lgbm_qra", "lgbm_qra_asinh"]
+
+[[quantiles]]
+name = "boa_lgbm_lear"
+members = ["lgbm_qra", "lgbm_qra_asinh", "lear_qra", "lear_qra_asinh"]
+
+[[quantiles]]
+name = "boa_lgbm_nbeatsx"
+members = ["lgbm_qra", "lgbm_qra_asinh", "nbeatsx_quantiles", "nbeatsx_qra_asinh"]
+
+[[quantiles]]
+name = "boa_lgbm_nbeatsx_upper_tail"
+members = ["lgbm_qra", "lgbm_qra_asinh", "nbeatsx_quantiles", "nbeatsx_qra_asinh"]
+tails = {levels = [0.975, 0.99]}
+decide_by = "tails"
+
+[[quantiles]]
+name = "boa_all"
+members = ["lgbm_qra", "lgbm_qra_asinh", "lear_qra", "lear_qra_asinh", "nbeatsx_quantiles", "nbeatsx_qra_asinh"]
+
+[[quantiles]]
+name = "crps_learning_all"
+method = "crps_learning"
+members = ["lgbm_qra", "lgbm_qra_asinh", "lear_qra", "lear_qra_asinh", "nbeatsx_quantiles", "nbeatsx_qra_asinh"]
+
+[[quantiles]]
+name = "boa_all_upper_tail"
+members = ["lgbm_qra", "lgbm_qra_asinh", "lear_qra", "lear_qra_asinh", "nbeatsx_quantiles", "nbeatsx_qra_asinh"]
+tails = {levels = [0.975, 0.99]}
+decide_by = "tails"
+
+[[quantiles]]
+name = "boa_all_without_network"
+members = ["lgbm_qra", "lgbm_qra_asinh", "lear_qra", "lear_qra_asinh", "nbeatsx_qra_asinh"]
+
+# the settings chosen online, as in D1
+[grid.point]
+hours = ["shared", "each"]
+forget = [0.0, 0.01, 0.05]
+
+[grid.boa_crps]
+hours = ["shared", "each"]
+forget = [0.0, 0.01, 0.05]
+
+[grid.crps_learning]
+hours = ["shared", "each"]
+forget = [0.0, 0.01, 0.05]
+smoothing = [0.0, 10.0, 100.0, 1000.0]

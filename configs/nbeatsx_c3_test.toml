@@ -1,0 +1,3 @@
+# The NBEATSx of model v4 (configs/nbeatsx_c3.toml, unchanged) on the data of the test (configs/data_v4_test.toml, E2).
+base = "nbeatsx_c3"
+data = "data_v4_test"

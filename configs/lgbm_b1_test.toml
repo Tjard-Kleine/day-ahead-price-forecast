@@ -1,0 +1,3 @@
+# The LightGBM of model v4 (configs/lgbm_b1.toml, unchanged) on the data of the test (configs/data_v4_test.toml, E2).
+base = "lgbm_b1"
+data = "data_v4_test"

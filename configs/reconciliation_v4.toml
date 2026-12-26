@@ -1,0 +1,37 @@
+# D2 of phase 4 (ROADMAP.md, section "Model v4"): the hourly LightGBM reconciled with forecasts of the means of blocks
+# of 2 to 24 hours (THieF, Lipiecki et al. 2025), online over the two years of C5 (spotforecast.studies.reconciliation).
+#     python scripts/reconcile.py --study reconciliation_v4
+# The block forecasts can be computed first, one process per seed (they continue from the cache):
+#     python scripts/reconcile.py --study reconciliation_v4 --blocks --seed 1
+
+config = "lgbm_b1"   # the inputs of B1 and the price level of B2
+seeds = [1, 2, 3]
+
+# the hours: the daily LightGBM with the window average (B3, C1), from its cache (C5)
+hourly = {study = "lgbm_members_v4", variant = "lgbm"}
+
+# the blocks: one LightGBM per block length, the window average of B3, retrained every week (from a Monday)
+interval = "week"
+weighting = {kind = "windows", windows = [365, 730, 1461]}
+
+source_start = "2022-03-28"   # the first day of the base forecasts (a Monday)
+start = "2023-04-01"          # the first day reconciled, with the errors of the 364 days before it
+evaluate = "2024-04-01"       # the validation year, the only one scored
+end = "2025-04-01"
+window = 364                  # the days of errors that estimate W, as the window of the QRA
+
+# the QRA on the hourly LightGBM (C1, C5), moved by the change of the reconciliation, as members for D4
+quantiles = {qra = "logs/backtest/lgbm_members_v4/qra_of_lgbm_from_2023-04-01.csv", qra_asinh = "logs/backtest/lgbm_members_v4/qra_asinh_of_lgbm_from_2023-04-01.csv"}
+
+# the rule of B: at least 0.1 lower MAE and lower in 3 of 4 quarters, against the choice before it
+min_gain = 0.1
+min_better_quarters = 3
+
+# the hierarchies, the cheaper first: the hours and the daily mean (one block model), then all levels of Lipiecki et al.
+[[variants]]
+name = "daily"
+levels = [1, 24]
+
+[[variants]]
+name = "full"
+levels = [1, 2, 3, 4, 6, 8, 12, 24]

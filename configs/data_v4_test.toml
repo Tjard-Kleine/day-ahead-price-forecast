@@ -1,0 +1,13 @@
+# The data of the test of model v4 (ROADMAP.md, section "Model v4", E2): the inputs of data_v4 from the snapshot
+# downloaded on 2026-12-26 (python scripts/download_data.py --date 2026-12-26; none of the four files is in the
+# repository). The training and validation data must be the same as in data_v4 (checked before the test). The test:
+# April 2025 to 28 October 2026, the seen period (model v3 was tested there), and the live days from 29 October 2026
+# to the last day with a price in the snapshot.
+base = "data_v4"
+path = ["data/raw/smard_2026-12-26.parquet", "data/raw/fuel_2026-12-26.parquet", "data/raw/entsoe_2026-12-26.parquet",
+        "data/raw/entsoe-outages_2026-12-26.parquet"]
+
+[preprocessing]
+# the walk-forward of a study runs from valid_cutoff to test_cutoff (spotforecast.studies.variants): here the test
+valid_cutoff_datetime = "2025-04-01 00:00:00"
+test_cutoff_datetime = "2026-12-25 00:00:00"   # the day after the last test day (SMARD ends on 24 December)

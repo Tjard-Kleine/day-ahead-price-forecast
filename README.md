@@ -104,10 +104,17 @@ Stage C trains each model for itself, with the same rules:
   a hundred units out. The training kept: one network with the quantile output, averaged like LightGBM over
   networks trained on the last 1, 2, 4 years and on all days, a learning rate of $3\cdot10^{-4}$, and early stopping
   on 56 days drawn at random from the training days instead of the last 56, which would all lie in one season; its
-  median is its point forecast, so one network gives both. Then the retraining interval is measured for the network
-  itself (C4).
+  median is its point forecast, so one network gives both. It is retrained every week. Its own quantiles are
+  too narrow; a QRA on its median on the asinh scale is calibrated in the tails, and it joins the combination as a
+  further member, since the combination can weight every level on its own.
 
-Stage D combines the members online: the forecast of day D is a convex combination of the members per hour $h$ and
+Stage D first compares the models twice, so that the model and its training are not mixed up: under equal
+conditions (the inputs of B, every model retrained every month, the interval every model can afford, and averaged
+over training windows as each model does it) and in their best form (the interval, loss and output each model got in
+C). The first shows what is due to the model, the difference what its own training adds; the members are taken in
+their best form, because that is how they run live.
+
+Then it combines the members online: the forecast of day D is a convex combination of the members per hour $h$ and
 level $\tau$, $\tilde q_{\tau}(D, h) = \sum_k w_k\, q_{k,\tau}(D, h)$, with weights learnt from the days before D
 (the prices of D-1 are known at 12:00). The weights come from Bernstein Online Aggregation with the gradient trick,
 the algorithm of CRPS learning (Berrisch and Ziel 2023): the pinball loss is replaced by its tangent at the
@@ -121,9 +128,63 @@ are either one per member for the whole distribution (learnt on the CRPS) or one
 by a Whittaker smoother (CRPS learning: the tails can come from another member than the centre); per hour or for the
 day; with a memory of all days or a forgetting factor. These settings are chosen online too: all of them run side by
 side, and each day takes the one with the lowest loss on the days before. The weights start equal a year before the
-validation year, which is the only year scored. The combined quantiles are then turned into probabilities of prices
-above 250 and below 0 €/MWh, and the frozen model is tested on the live days (E). The literature behind each step is
-collected in [docs/literature.md](docs/literature.md).
+validation year, which is the only year scored.
+
+Stage D2 tests a temporal hierarchy for the hourly forecast (THieF; Athanasopoulos et al. 2017, for day-ahead
+prices Lipiecki, Bilinska, Kourentzes and Weron 2025). The 24 hours of day D and the means of their non-overlapping
+blocks of 2, 3, 4, 6, 8, 12 and 24 hours form 60 nodes, each a fixed mean of hours, $p = S\,h$ with the summing matrix
+$S$ (the row of a block of $k$ hours holds $1/k$ at its hours). The hours come from the daily LightGBM; one LightGBM
+per block length forecasts the block means from the inputs averaged over the block. These base forecasts $\hat p$ do
+not add up, so they are reconciled, $\tilde h = (S^\top W^{-1} S)^{-1} S^\top W^{-1} \hat p$ (MinT, Wickramasuriya et
+al. 2019), with $W$ the covariance of their errors: the hourly forecast becomes a combination of the forecasts of all
+levels, weighted by how large and how correlated their errors were, and a model of the daily mean, which sees the
+level of the day with less noise, corrects the level of the hours while they keep the shape of the day. $W$ is
+estimated online from the errors of the 364 days before day D, and with 60 nodes its correlations are shrunk towards
+zero by the estimated optimal intensity (Schaefer and Strimmer 2005); the trees fit their training days too closely
+for in-sample errors. The reconciliation can only help where the block models know something the hours do not: a
+block model that forecasts its block mean less accurately than the hourly forecast averaged over the block pulls the
+hours towards a worse forecast. That is the case here, at every level, since one LightGBM learns all 24 hours from
+24 rows a day, while a block model sees the same inputs averaged and fewer rows; so v4 keeps the hours as they are.
+
+The combined quantiles then give the probabilities of a price above 250 and below 0 €/MWh (D3). The quantiles fix
+the distribution function at their levels, $F(q_\tau) = \tau$; between them it is interpolated linearly, beyond the
+outermost ones it gets an exponential tail through the two outermost quantiles,
+$P(Y > x) = (1-\tau_L)\, e^{-(x - q_L)/s}$ with $s = (q_L - q_{L-1}) / \log\frac{1-\tau_{L-1}}{1-\tau_L}$, so a
+threshold beyond the 99 % quantile still gets a probability that falls with its distance. Quantiles that are good on
+the CRPS can still give badly calibrated probabilities for a rare event, which lies in one tail; so each probability is
+recalibrated for its event, $p' = \sigma(a + b\,\mathrm{logit}\,p)$, with $a$ and $b$ fitted by logistic regression
+on the days before (Platt scaling). Platt scaling can only shift and tilt the curve on the logit scale; when the
+probabilities are right in the middle and too confident only at the top, an isotonic regression fits better: the
+non-decreasing step function of $p$ closest to the observed yes or no in the squared loss (pool adjacent violators),
+with more freedom and so more noise when the events are few. The frequency of the events moves from year to year, so
+each method is fitted on all days before or only on the last 365, 180 or 90, and method and window are chosen online
+like the settings of the combination. The probabilities are scored by the Brier score against the climatology (the
+frequency of the event in the same hour over the last year) and against the yes or no of the point forecast.
+
+Stage D4 chooses what runs live. The candidates are one member alone and combinations of more and more members,
+ordered from the simplest to the most elaborate, and a candidate replaces the one chosen before it only if it is
+better on the main measure (the MAE for the point forecast, the CRPS for the quantiles, the Brier score for an event)
+and the Diebold-Mariano test on the daily losses gives $p < 0.05$; otherwise the simpler one stays, since every
+member is one more model to retrain and to watch live. The chain compares each candidate only with the one before
+it, so small losses could add up unseen on the prices that matter most. A point forecast must therefore also not get
+worse on the extreme prices, neither against the choice before it nor against the first candidate: the change of its
+MAE on the hours of a spike and on the hours of a negative price gets a 95 % interval from a bootstrap over the days
+(the hours of a day are drawn together, since their errors are correlated), and a candidate whose interval lies above
+zero is out, however much better its MAE is. The size of the error decides, not the number of spikes hit: whether a
+spike counts as hit depends on a threshold that a forecast of 245 or 255 €/MWh falls on either side of. A combination
+of point forecasts tends to fail here, because on a spike hour the mean of the members is pulled towards the one that
+stays low. So the point forecast can split the hours: one member in the hours in which the chosen quantiles
+reach an extreme price (the 99 % quantile above 250 or the 5 % quantile below 0 €/MWh, that is, a spike more likely
+than 1 % or a negative price more likely than 5 %), the combination in all others, where the errors of the members
+partly cancel. The quantiles are therefore chosen before the point forecast. For the quantiles a loss at the 1 % and 99 % levels against the first candidate is put to a decision. The outermost levels get one more candidate. The weights of the combination are learnt over many
+calm days, and a weighted mean of quantiles is pulled towards the members with the shorter tail exactly when the
+prices jump; a member with a QRA on the asinh scale stretches its tail with the level of the price, which no fixed
+mix of the others reproduces. So the levels 97.5 % and 99 % can be taken from the member with the lowest pinball loss
+at them on the warm-up year, and the quantiles are sorted again; this candidate is kept if its CRPS is not
+significantly worse, its pinball loss at 99 % is lower and at 1 % not higher. The probabilities of D3 come from the
+quantiles chosen here; another source or method is taken only if it is significantly better on the Brier score.
+Then the frozen model is tested on the live days (E). The literature
+behind each step is collected in [docs/literature.md](docs/literature.md).
 
 ## Usage
 
@@ -144,7 +205,11 @@ python scripts/backtest.py --config lgbm_b1  # LightGBM of v4 in the walk-forwar
 | `scripts/transform_target.py` | B2: the transformations of the target |
 | `scripts/retraining.py` | B3: weights of the training days × retraining interval |
 | `scripts/model_variants.py` | stage C: variants of the training of one model (loss, settings, inputs, quantiles), decided by the rules |
+| `scripts/compare_models.py` | D0: the models under equal conditions and in their best form, and what each model's own training adds |
 | `scripts/combine.py` | D1: the online combination of the members, warmed up on one year and scored on the next |
+| `scripts/reconcile.py` | D2: the hourly LightGBM reconciled with forecasts of the means of blocks of 2 to 24 hours |
+| `scripts/event_probabilities.py` | D3: the probabilities of prices above 250 and below 0 €/MWh, recalibrated online |
+| `scripts/select_final.py` | D4: the candidates from the simplest to the most elaborate, each kept only if significantly better |
 | `scripts/time_nbeatsx.py` | the time of one NBEATSx fit, on a GPU or the CPU |
 | `scripts/diagnose_nbeatsx.py` | the training of NBEATSx examined: early stopping, seeds, calibration, retraining |
 | `scripts/v3_walk_forward.py` | model v3 refitted every month over the validation year |
@@ -167,11 +232,14 @@ configs/              data configs (data_smard, data_v3, data_v4), model configs
                       lear_c2, nbeatsx_c3, lear_benchmark) and the configs of the studies of stages B to D
 src/spotforecast/
     data/             downloads (SMARD, fuel prices, ENTSO-E), preprocessing, derived features, day windows
-    models/           LightGBM and Ridge, LEAR, NBEATSx, quantile regression on point forecasts (QRA), the LSTM of v3
+    models/           LightGBM and Ridge, LightGBM for blocks of hours, LEAR, NBEATSx, quantile regression on point
+                      forecasts (QRA), the LSTM of v3
     backtest.py       the walk-forward of v4 and its metrics
     combination.py    the online combination of the members (BOA, CRPS learning)
+    reconciliation.py the temporal hierarchy of hours and blocks (THieF)
+    events.py         the probabilities of price events from quantiles and their recalibration
     studies/          the studies of stages B to D (feature groups, target, training days and interval, variants,
-                      combination)
+                      comparison of the models, combination, reconciliation, event probabilities, final choice)
     v3/               model v3: LSTM training, its walk-forward, the test report and the export
 scripts/              everything that is run (table above)
 tests/                tests of the pipeline, against leakage, and of every model and study

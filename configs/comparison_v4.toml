@@ -1,0 +1,42 @@
+# D0 of phase 4 (ROADMAP.md, section "Model v4"): two comparisons of the models on the validation year, so that the
+# model and its training are not mixed up (spotforecast.studies.comparison); no decision.
+#     python scripts/compare_models.py --study comparison_v4
+
+start = "2024-04-01"
+end = "2025-04-01"
+
+# each model in its best form against itself under equal conditions: what its own training adds
+training = [["equal", "best"]]
+
+# (1) every model with the inputs of B, retrained every month and averaged over training windows as it does it:
+# LightGBM the window average of B3 (365, 730, 1461 days and all; seeds 1 to 3), LEAR its four windows (B2, the price
+# level), NBEATSx the window average of C3 (the median of its quantiles; seeds 1 to 3, C4 on a Colab T4)
+[[comparisons]]
+name = "equal"
+title = "(1) under equal conditions: the inputs of B, retrained every month"
+measure = "MAE"
+[comparisons.models]
+lgbm = {file = "logs/backtest/retraining_v4/month_window_average_seeds3.csv"}
+lear = {file = "logs/backtest/target_transform_v4/lear_level.csv"}
+nbeatsx = {study = "nbeatsx_interval_v4", variant = "month"}
+
+# (2) every model as it enters the combination: LightGBM retrained every day (B3, C1), LEAR every day with the gas and
+# CO2 price (C2), NBEATSx every week (C4, the same device as in (1))
+[[comparisons]]
+name = "best"
+title = "(2) in the best form: the own training of stage C"
+measure = "MAE"
+[comparisons.models]
+lgbm = {study = "lgbm_members_v4", variant = "lgbm"}
+lear = {study = "lear_variants_v4", variant = "lear_fuel"}
+nbeatsx = {study = "nbeatsx_interval_v4", variant = "week"}
+
+# (2) for the quantiles: the probabilistic form of each model as decided in C1 to C4
+[[comparisons]]
+name = "best_quantiles"
+title = "(2) in the best form, the quantiles"
+measure = "CRPS"
+[comparisons.models]
+lgbm_qra = {file = "logs/backtest/lgbm_members_v4/qra_of_lgbm.csv"}
+lear_qra = {file = "logs/backtest/lear_variants_v4/qra_of_lear_fuel.csv"}
+nbeatsx = {study = "nbeatsx_interval_v4", variant = "week"}

@@ -33,6 +33,24 @@ LEVELS = list(QUANTILES)
 HOURS = 24
 
 
+def load_forecast(spec: dict, start: str, end: str, studies: dict[str, Study]) -> pd.DataFrame:
+    """The forecast table of the days [start, end): a saved table (`file`) or a variant of a study of stage C
+    (`study`, `variant`, optionally the first day of its walk-forward `start`) from its cache; the studies loaded so
+    far are kept in `studies`."""
+    if "file" in spec:
+        table = pd.read_csv(PROJECT_ROOT / spec["file"], parse_dates=["day"])
+    else:
+        if spec["study"] not in studies:
+            study = Study(spec["study"], load_config(spec["study"]))
+            study.load()
+            studies[spec["study"]] = study
+        study = studies[spec["study"]]
+        # a variant retrained weekly starts on a Monday ("start"), so that its weeks are those of its cache
+        table, _ = study.forecast(study.variants[spec["variant"]], spec.get("start", start), end)
+    day = pd.to_datetime(table["day"])
+    return table[(day >= pd.Timestamp(start)) & (day < pd.Timestamp(end))].reset_index(drop=True)
+
+
 class CombinationStudy:
     def __init__(self, name: str, study: dict):
         self.name, self.study = name, study
@@ -44,18 +62,7 @@ class CombinationStudy:
         self.started = time.time()
 
     def member(self, name: str, spec: dict) -> pd.DataFrame:
-        if "file" in spec:
-            table = pd.read_csv(PROJECT_ROOT / spec["file"], parse_dates=["day"])
-        else:
-            if spec["study"] not in self.studies:
-                study = Study(spec["study"], load_config(spec["study"]))
-                study.load()
-                self.studies[spec["study"]] = study
-            study = self.studies[spec["study"]]
-            # a member retrained weekly starts on a Monday ("start"), so that its weeks are those of its cache
-            table, _ = study.forecast(study.variants[spec["variant"]], spec.get("start", self.start), self.end)
-        day = pd.to_datetime(table["day"])
-        table = table[(day >= pd.Timestamp(self.start)) & (day < pd.Timestamp(self.end))].reset_index(drop=True)
+        table = load_forecast(spec, self.start, self.end, self.studies)
         print(f"  member {name}: {table['day'].nunique()} days from {table['day'].min().date()}", flush=True)
         return table
 
@@ -79,6 +86,9 @@ class CombinationStudy:
         return table
 
     def run(self) -> pd.DataFrame:
+        shared = sorted(set(self.study["point"]) & set(self.study["quantiles"]))
+        if shared:
+            raise ValueError(f"a point and a quantile member share a name, which would mix up their rows: {shared}")
         print(f"{self.name}: loading the members...", flush=True)
         point = self.members("point")
         quantile = self.members("quantiles")
@@ -155,8 +165,9 @@ class CombinationStudy:
             probabilistic = "quantile" in kind
             values = metrics(table)
             measure = "CRPS" if probabilistic else "MAE"
+            # a point member taken from a quantile table (the median of NBEATSx) is scored as a point forecast only
             row = {"method": name, "kind": kind, **{_k: values.get(_k, np.nan) for _k in REPORTED},
-                   **{_k: values.get(_k, np.nan) for _k in PROBABILISTIC},
+                   **({_k: values.get(_k, np.nan) for _k in PROBABILISTIC} if probabilistic else {}),
                    **{f"{measure} {_q}": _v for _q, _v in quarterly(table, measure).items()}}
             best = best_quantile if probabilistic else best_point
             if name != best:

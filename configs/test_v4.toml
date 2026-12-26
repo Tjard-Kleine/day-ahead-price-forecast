@@ -1,0 +1,48 @@
+# E2 of phase 4 (ROADMAP.md, section "Model v4"): the single test of model v4 as frozen in D4 (spotforecast.studies.
+# final_test; decided by the user on 2026-12-26, decision 1).
+#     python scripts/test_v4.py --check    # reproduces D4 before the test, scores nothing (minutes)
+#     python scripts/test_v4.py --final    # the test, once: writes reports/v4/
+
+final = "final_v4"   # the D4 config: the combination settings, the grid and the frozen candidates
+chosen = {quantiles = "boa_lgbm_nbeatsx_upper_tail", point = "split_lgbm_boa_nbeatsx"}
+frozen = "logs/backtest/final_v4"   # their forecasts of D4, which the run must reproduce before the test
+events = "logs/backtest/events_v4/final.csv"   # the probabilities of D3 (raw), likewise
+
+test = "2025-04-01"   # the first test day, the day after the validation year
+live = "2026-10-29"   # the first live day; before it the seen period, on which model v3 was tested
+end = "2026-12-25"    # the day after the last test day (the snapshot of 2026-12-26 ends on 24 December)
+window = 364          # the days of the QRA, as in C1 and C4
+check_days = 28       # the QRA of the last 28 days before the test is computed again and compared with C5
+
+report = "reports/v4/test_results_v4.md"
+forecasts = "reports/v4/forecasts_v4_test.csv"
+v3 = {seen = "logs/walk_forward/test_month.csv", live = "logs/walk_forward/live_month.csv"}
+
+# the point members: before the test from the caches of C5, in the test from the walk-forward of E2
+[members.point.lgbm]
+before = {study = "lgbm_members_v4", variant = "lgbm"}
+test = {study = "test_v4_lgbm", variant = "lgbm"}
+
+[members.point.nbeatsx]
+before = {file = "logs/backtest/nbeatsx_interval_v4/week_from_2023-04-01.csv"}
+test = {study = "test_v4_nbeatsx", variant = "week", start = "2025-03-31"}   # weeks from a Monday, as in C4
+
+# the quantile members: before the test from C5, in the test the QRA on the point member (`of`) over the 364 days
+# before each day, or the quantiles of the point member itself (`member`)
+[members.quantiles.lgbm_qra]
+before = {file = "logs/backtest/lgbm_members_v4/qra_of_lgbm_from_2023-04-01.csv"}
+of = "lgbm"
+transform = "level"
+
+[members.quantiles.lgbm_qra_asinh]
+before = {file = "logs/backtest/lgbm_members_v4/qra_asinh_of_lgbm_from_2023-04-01.csv"}
+of = "lgbm"
+transform = "asinh"
+
+[members.quantiles.nbeatsx_quantiles]
+member = "nbeatsx"
+
+[members.quantiles.nbeatsx_qra_asinh]
+before = {file = "logs/backtest/nbeatsx_interval_v4/qra_asinh_of_week_from_2023-04-01.csv"}
+of = "nbeatsx"
+transform = "asinh"

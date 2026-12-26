@@ -11,6 +11,9 @@ logs/walk_forward/<split>_<interval>.csv, one row per hour.
 
     python scripts/v3_walk_forward.py --models lgbm ridge     # the validation year, locally, a few minutes
     python scripts/v3_walk_forward.py --models lstm           # on Colab, 36 LSTM runs
+
+The split "live" holds the live days from 29 October 2026 on, the test of model v4 (phase 4, E2), against which v3 is
+compared; its first period runs from 29 October to the end of that month, then whole months.
 """
 import contextlib
 import copy
@@ -32,6 +35,8 @@ OUTPUT_DIR = PROJECT_ROOT / "logs" / "walk_forward"
 INTERVALS = {"none": None, "quarter": "QS", "month": "MS"}
 # the forecasts that are saved: the models and the naive reference "naive", the prices of day D-1
 MODELS = ["lgbm", "lstm", "ridge", "naive"]
+# the first live day, the test of model v4 (phase 4, E2)
+LIVE_START = pd.Timestamp("2026-10-29")
 
 
 def seeds_of(model: str) -> list[int]:
@@ -42,7 +47,7 @@ def seeds_of(model: str) -> list[int]:
 def periods(start: pd.Timestamp, end: pd.Timestamp, interval: str) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
     """The periods [s, e) of the split from start to end; the models are refitted at the start of each."""
     freq = INTERVALS[interval]
-    starts = [start] if freq is None else list(pd.date_range(start, end, freq=freq, inclusive="left"))
+    starts = [start] if freq is None else sorted({start} | set(pd.date_range(start, end, freq=freq, inclusive="left")))
     bounds = starts + [end]
     return list(zip(bounds[:-1], bounds[1:]))
 
@@ -96,16 +101,21 @@ def load_frame(configs: dict[str, dict]) -> tuple[pd.DataFrame, dict]:
 
 
 def run(config: dict, lgbm_config: dict, split: str, interval: str, models: list[str],
-        epochs: Optional[int]=None) -> pd.DataFrame:
-    """Fits and forecasts every period of the split ("val" or "test") that is not saved yet for the models (and the
-    naive reference), then returns the table of collect, which is also written to
-    logs/walk_forward/<split>_<interval>.csv. epochs: those of the LSTM, default its "final_epochs"."""
+        epochs: Optional[int]=None, end: Optional[str]=None) -> pd.DataFrame:
+    """Fits and forecasts every period of the split ("val", "test" or "live") that is not saved yet for the models (and
+    the naive reference), then returns the table of collect, which is also written to
+    logs/walk_forward/<split>_<interval>.csv. epochs: those of the LSTM, default its "final_epochs"; end: the day after
+    the last day of the live split (default: the end of the data)."""
     configs = {"lstm": config, "lgbm": lgbm_config}  # Ridge and the naive reference use the data of the LSTM
     df, settings = load_frame(configs)
     datetime_col = settings["datetime_col"]
     valid_cutoff, test_cutoff = settings["valid_cutoff_datetime"], settings["test_cutoff_datetime"]
-    start, end = (pd.Timestamp(valid_cutoff), pd.Timestamp(test_cutoff)) if split == "val" else \
-        (pd.Timestamp(test_cutoff), settings["end"])
+    if split == "val":
+        start, end = pd.Timestamp(valid_cutoff), pd.Timestamp(test_cutoff)
+    elif split == "live":
+        start, end = LIVE_START, pd.Timestamp(end) if end else settings["end"]
+    else:
+        start, end = pd.Timestamp(test_cutoff), settings["end"]
     split_periods = periods(start, end, interval)
     directory = OUTPUT_DIR / f"{split}_{interval}"
     directory.mkdir(parents=True, exist_ok=True)
